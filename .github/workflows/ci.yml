@@ -15,7 +15,8 @@ jobs:
           go-version-file: go.mod
           cache: true
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test ./... -coverpkg=./... -covermode=atomic -coverprofile=coverage.out
+      - run: python3 scripts/coverage_gate.py --profile coverage.out
 
   web:
     runs-on: ubuntu-latest

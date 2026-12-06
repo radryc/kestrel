@@ -63,10 +63,34 @@ Useful commands:
 
 ```bash
 make test       # go test ./...
+make coverage   # tests + 90% Tier A coverage gate
 make lint       # go vet ./...
 make web        # build the React app into internal/web/dist
 make build      # web + Go binary
 ```
+
+## Testing and coverage
+
+Kestrel follows the Strata Tier A bar: every core package must stay at
+**90% statement coverage or higher**. The policy lives in
+[`scripts/coverage_policy.json`](scripts/coverage_policy.json) and the gate is
+[`scripts/coverage_gate.py`](scripts/coverage_gate.py).
+
+```bash
+make coverage
+```
+
+This runs `go test ./... -coverpkg=./... -covermode=atomic` and fails if any of
+these drop below 90%:
+
+```text
+internal/api            internal/auth          internal/config
+internal/domain         internal/ledger        internal/ledger/file
+internal/service        internal/store/sqlite  internal/web
+```
+
+`cmd/*`, `internal/buildinfo`, and interface-only packages are excluded, matching
+the Strata policy. GitHub Actions runs the same gate on every push and PR.
 
 ## Configuration
 

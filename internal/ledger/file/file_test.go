@@ -65,3 +65,90 @@ func TestSafePaths(t *testing.T) {
 		t.Fatalf("safe = %q", got)
 	}
 }
+
+func TestNewErrorsAndClose(t *testing.T) {
+	if _, err := New(""); err == nil {
+		t.Fatal("empty root should fail")
+	}
+	file := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(file); err == nil {
+		t.Fatal("file root should fail")
+	}
+	led, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := led.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+}
+
+func TestAppendAndMirrorErrors(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	led, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := led.Append(ctx, domain.Event{ID: "e", CreatedAt: now()}); err != nil {
+		t.Fatalf("append empty payload: %v", err)
+	}
+
+	// Replace the events directory with a file so append cannot open its log.
+	if err := os.RemoveAll(filepath.Join(root, "events")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "events"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := led.Append(ctx, domain.Event{ID: "e", CreatedAt: now()}); err == nil {
+		t.Fatal("append with file events should fail")
+	}
+
+	// Replace the projects/<key> path with a file so mirror cannot create dirs.
+	if err := os.WriteFile(filepath.Join(root, "projects", "kes"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	project := domain.Project{Key: "kes"}
+	item := domain.WorkItem{Ref: "kes-1", Kind: domain.KindIssue, Number: 1, Title: "x"}
+	if err := led.MirrorWorkItem(ctx, project, item, nil, nil); err == nil {
+		t.Fatal("mirror with file project should fail")
+	}
+}
+
+func TestMirrorReviewFields(t *testing.T) {
+	root := t.TempDir()
+	led, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := now()
+	item := domain.WorkItem{
+		Ref: "kes-2", Kind: domain.KindReview, Number: 2, Title: "Deploy", Body: "body",
+		State: domain.StateApproved, Priority: domain.PriorityHigh, Assignee: "alice",
+		ReviewKind: "deploy", SubjectRef: "guardian://prod/x", Risk: "high",
+		Decision: "approve", DecidedBy: "alice", CreatedBy: "bob",
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := led.MirrorWorkItem(context.Background(), domain.Project{Key: "kes"}, item,
+		[]domain.Comment{{Author: "carol", Body: "lgtm", CreatedAt: now}},
+		[]domain.Link{{Kind: domain.LinkDeploy, Ref: "deploy://x", Label: "deploy"}},
+	); err != nil {
+		t.Fatalf("mirror review: %v", err)
+	}
+	md, err := os.ReadFile(filepath.Join(root, "projects", "kes", "reviews", "2.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"reviewKind: \"deploy\"", "subjectRef: \"guardian://prod/x\"", "decision: \"approve\"", "lgtm", "deploy://x"} {
+		if !strings.Contains(string(md), want) {
+			t.Fatalf("markdown missing %q:\n%s", want, md)
+		}
+	}
+}
+
+func now() time.Time { return time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC) }

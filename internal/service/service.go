@@ -538,6 +538,9 @@ func (s *Service) ListChecks(ctx context.Context, idOrRef string) ([]domain.Chec
 	if err != nil {
 		return nil, err
 	}
+	if item.Kind != domain.KindReview {
+		return nil, invalid("work item %s is not a review", item.Ref)
+	}
 	return s.store.ListChecks(ctx, item.ID)
 }
 
@@ -545,6 +548,9 @@ func (s *Service) ListVotes(ctx context.Context, idOrRef string) ([]domain.Vote,
 	item, err := s.GetWorkItem(ctx, idOrRef)
 	if err != nil {
 		return nil, err
+	}
+	if item.Kind != domain.KindReview {
+		return nil, invalid("work item %s is not a review", item.Ref)
 	}
 	return s.store.ListVotes(ctx, item.ID)
 }

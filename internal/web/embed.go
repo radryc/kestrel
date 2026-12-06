@@ -12,9 +12,15 @@ import (
 //go:embed all:dist
 var assets embed.FS
 
-// Handler serves the SPA and falls back to index.html for client-side routes.
-func Handler() http.Handler {
-	sub, err := fs.Sub(assets, "dist")
+// Handler serves the embedded SPA.
+func Handler() http.Handler { return handlerFrom(assets) }
+
+// subFS is a seam for tests.
+var subFS = fs.Sub
+
+// handlerFrom serves a SPA from dir "dist" inside fsys.
+func handlerFrom(fsys fs.FS) http.Handler {
+	sub, err := subFS(fsys, "dist")
 	if err != nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "web assets unavailable", http.StatusInternalServerError)

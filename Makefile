@@ -10,7 +10,7 @@ LDFLAGS     := -s -w \
 
 .DEFAULT_GOAL := build
 
-.PHONY: all help web build run test lint fmt vet docker clean validate-partition
+.PHONY: all help web build run test lint fmt vet docker clean validate-partition coverage
 
 all: build
 
@@ -20,6 +20,7 @@ help:
 	@echo "  make build   Build the UI and the Go binary at bin/$(BINARY)"
 	@echo "  make run     Run the server from source (dev auth, local ledger)"
 	@echo "  make test    Run Go tests"
+	@echo "  make coverage  Run tests with the 90% Tier A coverage gate"
 	@echo "  make lint    Run go vet"
 	@echo "  make validate-partition  Validate the Guardian partition bundle"
 	@echo "  make docker  Build the container image"
@@ -38,6 +39,10 @@ run:
 
 test:
 	go test ./...
+
+coverage:
+	go test ./... -coverpkg=./... -covermode=atomic -coverprofile=coverage.out
+	python3 scripts/coverage_gate.py --profile coverage.out
 
 lint: vet
 

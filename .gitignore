@@ -7,3 +7,5 @@
 .DS_Store
 /web/node_modules/
 /ledger/
+coverage.out
+coverage.html

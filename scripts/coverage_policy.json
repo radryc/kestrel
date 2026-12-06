@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "policy": {
+    "tier_a_target": 90,
+    "diff_min": 90,
+    "note": "Kestrel Tier A is the request, auth, service, and persistence path. cmd/*, buildinfo, and interface-only packages are excluded."
+  },
+  "modules": [
+    {
+      "name": "kestrel",
+      "title": "Kestrel",
+      "repo": "https://github.com/radryc/kestrel",
+      "language": "Go",
+      "profile": "coverage.out",
+      "module_path": "github.com/radryc/kestrel",
+      "tier_a": [
+        "/internal/api",
+        "/internal/auth",
+        "/internal/config",
+        "/internal/domain",
+        "/internal/ledger",
+        "/internal/service",
+        "/internal/store/sqlite",
+        "/internal/web"
+      ],
+      "exclude": [
+        "/cmd",
+        "/internal/buildinfo"
+      ]
+    }
+  ]
+}
