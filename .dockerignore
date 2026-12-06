@@ -1,0 +1,9 @@
+.git
+.github
+bin
+web/node_modules
+*.db
+*.db-shm
+*.db-wal
+*.log
+ledger

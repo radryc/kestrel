@@ -1,0 +1,6 @@
+serviceAnnotations:
+  # lb-edge k8s-agent watches Endpoints with this annotation and registers the
+  # Kestrel service as a TCP backend on the shared lb-edge listener.
+  guardian.intent/expose: "true"
+  guardian.intent/service-name: kestrel-edge
+  guardian.intent/external-port: "8083"

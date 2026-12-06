@@ -1,0 +1,33 @@
+apiVersion: guardian/v1alpha1
+kind: Partition
+metadata:
+  name: kestrel
+  labels:
+    role: collaboration
+spec:
+  defaults:
+    observability:
+      # Kestrel emits structured logs but does not export OTel yet. Enable
+      # otelc here once the service instruments itself.
+      enabled: false
+      autoInstrument: none
+      cloudwatch: auto
+    probes:
+      enabled: true
+      interval: 30s
+      timeout: 3s
+      retries: 2
+      httpPaths: ["/healthz"]
+      tcpPorts: [8080]
+      maxTargets: 20
+      allowExternal: false
+  deletionPolicy: orphan
+  reconciliation:
+    mode: auto
+    interval: 1m
+  labels:
+    stack: k8s
+    component: kestrel
+    topology: kubernetes
+    managedBy: guardian
+    endpoint: http://k8s-svc-compute-k8s-main-kestrel-kestrel-kestrel.kestrel.svc.cluster.local:8080

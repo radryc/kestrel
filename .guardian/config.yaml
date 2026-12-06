@@ -1,0 +1,10 @@
+apiVersion: guardian/v1alpha1
+kind: RepoConfig
+pusher:
+  name: k8s-main
+  description: Kubernetes cluster used by Kestrel
+repo:
+  name: kestrel
+  partition: kestrel
+  source: .
+  description: Issue tracking, collaboration, and unified review for Strata

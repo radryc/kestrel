@@ -1,0 +1,67 @@
+apiVersion: guardian/v1alpha1
+kind: Intent
+metadata:
+  name: kestrel
+spec:
+  intentType: standard
+  joins:
+    - images
+  targetPusher: k8s-main
+  target:
+    cluster: k8s-main
+    namespace: kestrel
+  locked: false
+  assets:
+    - type: Volume
+      name: data
+      properties:
+        size: 5Gi
+        accessMode: ReadWriteOnce
+
+    - type: Compute
+      name: kestrel
+      dependsOn: [data]
+      payload:
+        k8s: /partitions/kestrel/payloads/kestrel.k8s.yaml
+      properties:
+        image: ${intent.images.outputs.kestrel-build.imageRef}
+        imagePullPolicy: IfNotPresent
+        env:
+          KESTREL_LISTEN: ":8080"
+          KESTREL_DB: "/data/kestrel.db"
+          # The ledger is a directory today. Point this at a MonoFS-backed
+          # volume or mount once the direct MonoFS ledger adapter lands.
+          KESTREL_LEDGER_DIR: "/data/ledger"
+          KESTREL_LEDGER_REQUIRED: "false"
+          # Zero-config repo import: the partition is useful immediately.
+          # Switch to token or OIDC before exposing this beyond the dev stack.
+          KESTREL_AUTH_MODE: "dev"
+          KESTREL_PUBLIC_URL: "http://localhost:8083"
+          KESTREL_LOG_LEVEL: "info"
+        ports:
+          - containerPort: 8080
+            name: http
+            protocol: TCP
+            servicePort: 8080
+        volumeMounts:
+          - volume: data
+            path: /data
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
+
+    - type: Probe
+      name: kestrel-health
+      dependsOn: [kestrel]
+      properties:
+        target: kestrel
+        type: http
+        path: /healthz
+        port: 8080
+        interval: 30s
+        timeout: 3s
+        retries: 2

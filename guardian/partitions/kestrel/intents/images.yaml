@@ -1,0 +1,22 @@
+apiVersion: guardian/v1alpha1
+kind: Intent
+metadata:
+  name: images
+spec:
+  intentType: standard
+  targetPusher: k8s-main
+  target:
+    cluster: k8s-main
+    namespace: kestrel
+  locked: false
+  assets:
+    # Build from the Kestrel repository as it exists in MonoFS. The repo
+    # importer discovers guardian/partitions/kestrel and Guardian builds the
+    # image before applying the Compute asset.
+    - type: ImageBuild
+      name: kestrel-build
+      properties:
+        buildSource: /.repos/github.com/radryc/kestrel
+        dockerfile: Dockerfile
+        registry: registry.strata.local:5000
+        repository: kestrel
