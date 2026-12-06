@@ -102,8 +102,28 @@ the Strata policy. GitHub Actions runs the same gate on every push and PR.
 | `KESTREL_LEDGER_REQUIRED` | `false` | Fail mutations if the ledger write fails |
 | `KESTREL_AUTH_MODE` | `dev` | `dev`, `token`, or `oidc` (see spec for OIDC vars) |
 | `KESTREL_TOKEN` | empty | Static bearer token for `token` mode |
+| `KESTREL_API_TOKEN` | empty | Optional machine token accepted as `Authorization: Bearer` in any auth mode (e.g. Doctor Sentinel) |
 | `KESTREL_PUBLIC_URL` | empty | External URL for links/webhooks |
 | `KESTREL_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+
+### Doctor Sentinel integration
+
+Doctor files non-critical alerts as Kestrel issues and only pages on-call for
+critical alerts. Set a machine token on both sides:
+
+```bash
+# Kestrel (works alongside OIDC browser login)
+KESTREL_API_TOKEN=<shared-machine-token>
+
+# Doctor Sentinel
+DOCTOR_SENTINEL_KESTREL_URL=http://k8s-svc-compute-k8s-main-kestrel-kestrel-kestrel.kestrel.svc.cluster.local:8080
+DOCTOR_SENTINEL_KESTREL_TOKEN=<shared-machine-token>
+DOCTOR_SENTINEL_KESTREL_PROJECT=ops
+```
+
+Create the target project once (`POST /api/v1/projects`). Doctor sends open and
+firing events; resolved events are not written back to the issue.
+
 
 ## API
 

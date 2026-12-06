@@ -112,6 +112,57 @@ func TestTokenMiddleware(t *testing.T) {
 	}
 }
 
+func TestAPITokenMiddlewareWorksAlongsideBrowserAuth(t *testing.T) {
+	a, err := New(context.Background(), config.Config{AuthMode: "dev", APIToken: "machine-secret"}, slog.Default())
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	h := a.Middleware(principalHandler())
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+	req.Header.Set("Authorization", "Bearer machine-secret")
+	req.Header.Set("X-Kestrel-Principal", "doctor")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "doctor" {
+		t.Fatalf("machine principal = %d %q", rec.Code, rec.Body.String())
+	}
+
+	// A non-matching bearer token falls through to the interactive
+	// authenticator, so OIDC ID tokens keep working unchanged.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+	req.Header.Set("Authorization", "Bearer not-the-api-token")
+	req.Header.Set("X-Kestrel-Principal", "alice")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "alice" {
+		t.Fatalf("fallback principal = %d %q", rec.Code, rec.Body.String())
+	}
+
+	// Bypassed paths keep their public behaviour even with a token.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req.Header.Set("Authorization", "Bearer machine-secret")
+	h.ServeHTTP(rec, req)
+	if rec.Body.String() != "" {
+		t.Fatalf("bypass should not set principal: %q", rec.Body.String())
+	}
+}
+
+func TestAPITokenDelegatesLoginRoutes(t *testing.T) {
+	a, err := New(context.Background(), config.Config{AuthMode: "dev", APIToken: "machine-secret"}, slog.Default())
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	for _, fn := range []func(http.ResponseWriter, *http.Request){a.Login, a.Callback, a.Logout} {
+		rec := httptest.NewRecorder()
+		fn(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
+			t.Fatalf("delegated redirect = %d %q", rec.Code, rec.Header().Get("Location"))
+		}
+	}
+}
+
 func TestTokenLoginRoutes(t *testing.T) {
 	a := &tokenAuth{token: "secret"}
 	rec := httptest.NewRecorder()

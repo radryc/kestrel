@@ -11,6 +11,7 @@ func TestLoadDefaultsAndValidation(t *testing.T) {
 	t.Setenv("KESTREL_LEDGER_DIR", "")
 	t.Setenv("KESTREL_AUTH_MODE", "")
 	t.Setenv("KESTREL_TOKEN", "")
+	t.Setenv("KESTREL_API_TOKEN", "")
 	t.Setenv("KESTREL_LOG_LEVEL", "")
 	t.Setenv("KESTREL_OIDC_ISSUER", "")
 	t.Setenv("KESTREL_OIDC_CLIENT_ID", "")

@@ -17,8 +17,12 @@ type Config struct {
 	LedgerRequired bool
 	AuthMode       string
 	Token          string
-	PublicURL      string
-	LogLevel       string
+	// APIToken authenticates machine clients (for example Doctor Sentinel)
+	// even when browser auth uses OIDC. It is accepted as a bearer token in
+	// every auth mode and never replaces the interactive login flow.
+	APIToken  string
+	PublicURL string
+	LogLevel  string
 
 	// OIDC browser login (auth mode "oidc").
 	OIDCIssuer       string
@@ -43,6 +47,7 @@ func Load() (Config, error) {
 		LedgerRequired:   envBool("KESTREL_LEDGER_REQUIRED", false),
 		AuthMode:         strings.ToLower(env("KESTREL_AUTH_MODE", "dev")),
 		Token:            os.Getenv("KESTREL_TOKEN"),
+		APIToken:         strings.TrimSpace(os.Getenv("KESTREL_API_TOKEN")),
 		PublicURL:        publicURL,
 		LogLevel:         strings.ToLower(env("KESTREL_LOG_LEVEL", "info")),
 		OIDCIssuer:       strings.TrimSpace(os.Getenv("KESTREL_OIDC_ISSUER")),
