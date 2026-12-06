@@ -177,6 +177,14 @@ lb-edge's k8s-agent watches Endpoints for these annotations and registers the
 Kestrel service on the shared listener. Reach it at
 `http://localhost:8083` when the local lb-edge port-forward is active.
 
+On WSL with the browser running on Windows, bind the forward on all
+interfaces so Windows `localhost` reaches it:
+
+```bash
+kubectl -n lb-edge port-forward --address 0.0.0.0 \
+  svc/monofs-external 8083:8083
+```
+
 ### Direct port-forward
 
 ```bash
