@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/radryc/kestrel/internal/auth"
 	"github.com/radryc/kestrel/internal/config"
 	"github.com/radryc/kestrel/internal/domain"
 	"github.com/radryc/kestrel/internal/ledger"
@@ -30,7 +32,12 @@ func newClient(t *testing.T) *client {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	svc := service.New(st, ledger.Nop{}, false, slog.Default())
-	h := New(config.Config{AuthMode: "dev"}, svc, slog.Default(), nil).Handler()
+	cfg := config.Config{AuthMode: "dev"}
+	authr, err := auth.New(context.Background(), cfg, slog.Default())
+	if err != nil {
+		t.Fatalf("auth: %v", err)
+	}
+	h := New(cfg, svc, slog.Default(), nil, authr).Handler()
 	return &client{t: t, h: h, principal: "alice"}
 }
 
@@ -163,7 +170,12 @@ func TestUnauthorizedInTokenMode(t *testing.T) {
 	}
 	defer st.Close()
 	svc := service.New(st, ledger.Nop{}, false, slog.Default())
-	h := New(config.Config{AuthMode: "token", Token: "secret"}, svc, slog.Default(), nil).Handler()
+	cfg := config.Config{AuthMode: "token", Token: "secret"}
+	authr, err := auth.New(context.Background(), cfg, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(cfg, svc, slog.Default(), nil, authr).Handler()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
 	rec := httptest.NewRecorder()

@@ -207,7 +207,7 @@ transactional-adjacent by failing the request if the mirror cannot be written.
 |---|---|
 | `dev` (default) | Principal from `X-Kestrel-Principal`, fallback `dev`. Never expose publicly. |
 | `token` | Require `Authorization: Bearer $KESTREL_TOKEN`; principal from header. |
-| `oidc` (roadmap) | Verify JWT via JWKS, map claims/groups to principals and roles. |
+| `oidc` | Authorization Code + PKCE, JWKS-verified ID tokens, in-memory sessions, optional email allowlist. |
 
 In Strata mode, OIDC (Authentik) supplies identity and the compiled access bundle
 supplies partition scopes. Kestrel re-checks evidence access with the viewer's
@@ -328,7 +328,7 @@ applies the latest decision.
 | **Agent** | REST API is tool-ready | MCP server, tool allowlist, approval-gated proposals |
 | **Nightwatch** | `incident` review kind and `trace`/`incident` links | Automatic incident intake and triage queue |
 | **lb-edge** | Standard HTTP service | Route annotation and Guardian-deployed endpoint |
-| **AuthZ** | Dev and static token modes | OIDC + compiled Strata policy and per-partition scopes |
+| **AuthZ** | Dev, static token, and OIDC login | Compiled Strata policy and per-partition evidence scopes |
 
 ### 10.1 Evidence rule
 
@@ -403,8 +403,10 @@ No external services. SQLite and local attachments only.
   from the imported repo revision before applying the Compute.
 - The `kestrel` Compute mounts a 5 Gi volume at `/data` and stores SQLite at
   `/data/kestrel.db` plus the ledger at `/data/ledger`.
-- `KESTREL_AUTH_MODE=dev` in the auto-deployed partition for zero-config import;
-  switch to token or OIDC before exposing it beyond the dev stack.
+- The auto-deployed partition uses **OIDC** against the shared Authentik
+  `monofs` provider. `akadmin` (`admin@example.com`) signs in through
+  `http://localhost:8083/auth/callback`; the access policy grants that user the
+  `kestrel` partition. Sessions are in-memory and expire after 12h.
 - `payloads/kestrel.k8s.yaml` sets `guardian.intent/expose`,
   `guardian.intent/service-name=kestrel-edge`, and
   `guardian.intent/external-port=8083`. lb-edge's k8s-agent registers the
@@ -419,8 +421,18 @@ No external services. SQLite and local attachments only.
 | `KESTREL_DB` | `./kestrel.db` | SQLite path |
 | `KESTREL_LEDGER_DIR` | empty | Ledger/mirror root; empty disables |
 | `KESTREL_LEDGER_REQUIRED` | `false` | Fail mutations if mirror fails |
-| `KESTREL_AUTH_MODE` | `dev` | `dev`, `token`, `oidc` (roadmap) |
+| `KESTREL_AUTH_MODE` | `dev` | `dev`, `token`, or `oidc` |
 | `KESTREL_TOKEN` | empty | Static bearer token for `token` mode |
+| `KESTREL_OIDC_ISSUER` | empty | In-cluster OIDC issuer (discovery/JWKS) |
+| `KESTREL_OIDC_CLIENT_ID` | empty | OAuth client id |
+| `KESTREL_OIDC_CLIENT_SECRET` | empty | OAuth client secret |
+| `KESTREL_OIDC_REDIRECT_URL` | empty | Browser callback, e.g. `http://localhost:8083/auth/callback` |
+| `KESTREL_OIDC_AUTH_URL` | discovery | Public browser authorize URL |
+| `KESTREL_OIDC_TOKEN_URL` | discovery | In-cluster token URL |
+| `KESTREL_OIDC_SCOPES` | `openid email profile` | Requested scopes |
+| `KESTREL_OIDC_ALLOWED_EMAILS` | empty | Optional allowlist; empty accepts any authenticated identity |
+| `KESTREL_SESSION_TTL` | `12h` | Browser session lifetime |
+| `KESTREL_COOKIE_SECURE` | derived from `KESTREL_PUBLIC_URL` | Set `Secure` on the session cookie |
 | `KESTREL_PUBLIC_URL` | empty | External URL for links/webhooks |
 | `KESTREL_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 

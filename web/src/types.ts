@@ -120,3 +120,8 @@ export interface CreateWorkItemInput {
   subjectRef?: string
   risk?: string
 }
+
+export interface Me {
+  principal: string
+  authMode: 'dev' | 'token' | 'oidc'
+}

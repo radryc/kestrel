@@ -27,6 +27,7 @@ export default function App() {
   const [booted, setBooted] = useState(false)
   const [showProjectForm, setShowProjectForm] = useState(false)
   const [principalId, setPrincipalId] = useState(storedPrincipal())
+  const [authMode, setAuthMode] = useState<'dev' | 'token' | 'oidc'>('dev')
 
   const loadProjects = useCallback(async () => {
     const ps = await api.projects.list()
@@ -35,10 +36,16 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    loadProjects()
+    Promise.all([api.me(), api.projects.list()])
+      .then(([me, ps]) => {
+        setAuthMode(me.authMode)
+        setPrincipalId(me.authMode === 'dev' ? storedPrincipal() : me.principal)
+        setProjects(ps)
+        setProjectKey((prev) => prev || ps[0]?.key || '')
+      })
       .catch((e: Error) => setError(e.message))
       .finally(() => setBooted(true))
-  }, [loadProjects])
+  }, [])
 
   const changed = useCallback(() => setRefresh((r) => r + 1), [])
 
@@ -66,6 +73,7 @@ export default function App() {
           setSelection(null)
         }}
         principalId={principalId}
+        authMode={authMode}
         onPrincipal={choosePrincipal}
         onNewProject={() => setShowProjectForm(true)}
       />
@@ -146,6 +154,7 @@ function TopBar({
   view,
   onView,
   principalId,
+  authMode,
   onPrincipal,
   onNewProject,
 }: {
@@ -155,6 +164,7 @@ function TopBar({
   view: View
   onView: (view: View) => void
   principalId: string
+  authMode: 'dev' | 'token' | 'oidc'
   onPrincipal: (value: string) => void
   onNewProject: () => void
 }) {
@@ -182,16 +192,23 @@ function TopBar({
           ))}
         </select>
         <button className="ghost" onClick={onNewProject}>+ project</button>
-        <label className="principal">
-          <span>as</span>
-          <input
-            defaultValue={principalId}
-            onBlur={(e) => {
-              if (e.target.value.trim() !== principalId) onPrincipal(e.target.value)
-            }}
-            aria-label="principal"
-          />
-        </label>
+        {authMode === 'dev' ? (
+          <label className="principal">
+            <span>as</span>
+            <input
+              defaultValue={principalId}
+              onBlur={(e) => {
+                if (e.target.value.trim() !== principalId) onPrincipal(e.target.value)
+              }}
+              aria-label="principal"
+            />
+          </label>
+        ) : (
+          <span className="principal signed-in">
+            signed in as <strong>{principalId}</strong>
+            <a href="/auth/logout">sign out</a>
+          </span>
+        )}
       </div>
 
       <nav className="tabs">

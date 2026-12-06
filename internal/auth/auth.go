@@ -1,11 +1,12 @@
-// Package auth resolves the calling principal. v1 supports a development
-// header mode and a static bearer token. OIDC is the next adapter.
+// Package auth resolves the calling principal and implements the browser login
+// flow for OIDC.
 package auth
 
 import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -31,37 +32,107 @@ func WithPrincipal(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, ctxKey{}, Principal{ID: id})
 }
 
-// Middleware authenticates every request except /healthz.
-func Middleware(cfg config.Config, next http.Handler) http.Handler {
+// Authenticator authenticates requests and owns the optional login routes.
+type Authenticator interface {
+	Middleware(next http.Handler) http.Handler
+	Login(w http.ResponseWriter, r *http.Request)
+	Callback(w http.ResponseWriter, r *http.Request)
+	Logout(w http.ResponseWriter, r *http.Request)
+}
+
+// New builds the configured authenticator.
+func New(ctx context.Context, cfg config.Config, log *slog.Logger) (Authenticator, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	switch cfg.AuthMode {
+	case "dev":
+		return devAuth{}, nil
+	case "token":
+		return &tokenAuth{token: cfg.Token}, nil
+	case "oidc":
+		return newOIDC(ctx, cfg, log)
+	default:
+		return nil, errUnsupported(cfg.AuthMode)
+	}
+}
+
+// --- dev ---
+
+type devAuth struct{}
+
+func (devAuth) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
+		if bypassPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
-
-		switch cfg.AuthMode {
-		case "dev":
-			id := clean(r.Header.Get("X-Kestrel-Principal"))
-			if id == "" {
-				id = "dev"
-			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, Principal{ID: id})))
-		case "token":
-			header := strings.TrimSpace(r.Header.Get("Authorization"))
-			token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
-			if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(cfg.Token)) != 1 {
-				unauthorized(w, "invalid or missing bearer token")
-				return
-			}
-			id := clean(r.Header.Get("X-Kestrel-Principal"))
-			if id == "" {
-				id = "api"
-			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, Principal{ID: id})))
-		default:
-			unauthorized(w, "unsupported auth mode")
+		id := clean(r.Header.Get("X-Kestrel-Principal"))
+		if id == "" {
+			id = "dev"
 		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, Principal{ID: id})))
 	})
+}
+
+func (devAuth) Login(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+func (devAuth) Callback(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+func (devAuth) Logout(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+// --- static token ---
+
+type tokenAuth struct {
+	token string
+}
+
+func (a *tokenAuth) Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if bypassPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		header := strings.TrimSpace(r.Header.Get("Authorization"))
+		token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(a.token)) != 1 {
+			unauthorized(w, "invalid or missing bearer token")
+			return
+		}
+		id := clean(r.Header.Get("X-Kestrel-Principal"))
+		if id == "" {
+			id = "api"
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, Principal{ID: id})))
+	})
+}
+
+func (a *tokenAuth) Login(w http.ResponseWriter, r *http.Request) {
+	unauthorized(w, "browser login is not enabled in token mode")
+}
+
+func (a *tokenAuth) Callback(w http.ResponseWriter, r *http.Request) {
+	http.NotFound(w, r)
+}
+
+func (a *tokenAuth) Logout(w http.ResponseWriter, r *http.Request) {
+	http.NotFound(w, r)
+}
+
+// --- shared helpers ---
+
+func bypassPath(path string) bool {
+	switch path {
+	case "/healthz", "/auth/login", "/auth/callback", "/auth/logout", "/favicon.ico":
+		return true
+	}
+	return false
 }
 
 func clean(id string) string {
@@ -79,3 +150,11 @@ func unauthorized(w http.ResponseWriter, message string) {
 		"error": map[string]string{"code": "unauthorized", "message": message},
 	})
 }
+
+func errUnsupported(mode string) error {
+	return &unsupportedError{mode: mode}
+}
+
+type unsupportedError struct{ mode string }
+
+func (e *unsupportedError) Error() string { return "auth: unsupported mode " + e.mode }

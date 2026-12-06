@@ -22,7 +22,7 @@ Milestone 0: working vertical slice.
 - Inbox: assigned issues, open reviews, failing checks, recent activity.
 - Optional append-only NDJSON ledger plus Markdown projections for MonoFS, Git,
   or a plain directory.
-- Dev and static-token auth modes; OIDC is the next adapter.
+- Dev, static-token, and OIDC browser login (Authentik-compatible).
 - Docker and Guardian partition manifests.
 
 ## Quick start
@@ -76,7 +76,7 @@ make build      # web + Go binary
 | `KESTREL_DB` | `./kestrel.db` | SQLite path |
 | `KESTREL_LEDGER_DIR` | empty | Ledger/mirror root; empty disables |
 | `KESTREL_LEDGER_REQUIRED` | `false` | Fail mutations if the ledger write fails |
-| `KESTREL_AUTH_MODE` | `dev` | `dev` or `token` (`oidc` is roadmap) |
+| `KESTREL_AUTH_MODE` | `dev` | `dev`, `token`, or `oidc` (see spec for OIDC vars) |
 | `KESTREL_TOKEN` | empty | Static bearer token for `token` mode |
 | `KESTREL_PUBLIC_URL` | empty | External URL for links/webhooks |
 | `KESTREL_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
@@ -152,9 +152,15 @@ inject repo into MonoFS
   → Service annotations register the backend with lb-edge on :8083
 ```
 
-`KESTREL_AUTH_MODE` is `dev` in the auto-deployed partition so the first import
-works with zero configuration. Switch the env to `token` (with a secret ref) or
-OIDC before exposing it outside the dev stack.
+The auto-deployed partition uses **OIDC** with the existing Strata Authentik
+`monofs` provider. Sign in as `akadmin` / `password` (email
+`admin@example.com`); the registered redirect URI is
+`http://localhost:8083/auth/callback`. The `access` policy grants
+`admin@example.com` the `kestrel` partition, so it also appears in
+Guardian/Doctor for that user.
+
+Standalone runs still default to `dev` auth. Use `token` or `oidc` in
+production.
 
 ### lb-edge
 
@@ -210,7 +216,7 @@ docs/spec.md                 product and architecture spec
 ## Roadmap
 
 Next: MonoFS merge-request ingestion, Guardian blast radius and deploy approval
-records, Doctor evidence drawer, OIDC/access-bundle auth, Agent tools/MCP, and
+records, Doctor evidence drawer, Strata access-bundle scopes, Agent tools/MCP, and
 optional channels.
 
 ## License

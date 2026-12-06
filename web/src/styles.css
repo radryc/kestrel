@@ -846,3 +846,22 @@ textarea {
     display: none;
   }
 }
+
+.principal.signed-in {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.principal.signed-in strong {
+  color: var(--text);
+}
+
+.principal.signed-in a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.principal.signed-in a:hover {
+  text-decoration: underline;
+}

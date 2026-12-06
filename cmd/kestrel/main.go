@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/radryc/kestrel/internal/api"
+	"github.com/radryc/kestrel/internal/auth"
 	"github.com/radryc/kestrel/internal/buildinfo"
 	"github.com/radryc/kestrel/internal/config"
 	"github.com/radryc/kestrel/internal/ledger"
@@ -65,7 +66,11 @@ func run() error {
 	defer led.Close()
 
 	svc := service.New(st, led, cfg.LedgerRequired, logger)
-	handler := api.New(cfg, svc, logger, web.Handler()).Handler()
+	authr, err := auth.New(context.Background(), cfg, logger)
+	if err != nil {
+		return err
+	}
+	handler := api.New(cfg, svc, logger, web.Handler(), authr).Handler()
 
 	srv := &http.Server{
 		Addr:              cfg.Listen,

@@ -16,22 +16,23 @@ import (
 
 // Server wires the HTTP routes to the service.
 type Server struct {
-	cfg config.Config
-	svc *service.Service
-	log *slog.Logger
-	mux *http.ServeMux
-	web http.Handler
+	cfg  config.Config
+	svc  *service.Service
+	log  *slog.Logger
+	auth auth.Authenticator
+	mux  *http.ServeMux
+	web  http.Handler
 }
 
 // New builds the API server. web may be nil in tests.
-func New(cfg config.Config, svc *service.Service, log *slog.Logger, web http.Handler) *Server {
+func New(cfg config.Config, svc *service.Service, log *slog.Logger, web http.Handler, authr auth.Authenticator) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
 	if web == nil {
 		web = http.HandlerFunc(http.NotFound)
 	}
-	s := &Server{cfg: cfg, svc: svc, log: log, mux: http.NewServeMux(), web: web}
+	s := &Server{cfg: cfg, svc: svc, log: log, auth: authr, mux: http.NewServeMux(), web: web}
 	s.routes()
 	return s
 }
@@ -39,7 +40,7 @@ func New(cfg config.Config, svc *service.Service, log *slog.Logger, web http.Han
 // Handler returns the fully wrapped HTTP handler.
 func (s *Server) Handler() http.Handler {
 	var h http.Handler = s.mux
-	h = auth.Middleware(s.cfg, h)
+	h = s.auth.Middleware(h)
 	h = s.recover(h)
 	h = s.logRequests(h)
 	return h
@@ -47,6 +48,10 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", s.health)
+	s.mux.HandleFunc("GET /auth/login", s.auth.Login)
+	s.mux.HandleFunc("GET /auth/callback", s.auth.Callback)
+	s.mux.HandleFunc("GET /auth/logout", s.auth.Logout)
+	s.mux.HandleFunc("GET /api/v1/me", s.me)
 	s.mux.HandleFunc("GET /api/v1/meta", s.meta)
 
 	s.mux.HandleFunc("GET /api/v1/projects", s.listProjects)

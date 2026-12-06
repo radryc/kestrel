@@ -33,9 +33,20 @@ spec:
           # volume or mount once the direct MonoFS ledger adapter lands.
           KESTREL_LEDGER_DIR: "/data/ledger"
           KESTREL_LEDGER_REQUIRED: "false"
-          # Zero-config repo import: the partition is useful immediately.
-          # Switch to token or OIDC before exposing this beyond the dev stack.
-          KESTREL_AUTH_MODE: "dev"
+          # Browser SSO through the existing Strata Authentik provider.
+          # The public authorize URL is localhost:9020 (auth port-forward);
+          # discovery, JWKS, and token exchange use the in-cluster issuer.
+          KESTREL_AUTH_MODE: "oidc"
+          KESTREL_OIDC_ISSUER: "http://authentik.authentik.svc.cluster.local:9000/application/o/monofs/"
+          KESTREL_OIDC_CLIENT_ID: "monofs"
+          KESTREL_OIDC_CLIENT_SECRET:
+            secret_ref: monofs-secret://shared/agent-oidc-client-secret
+          KESTREL_OIDC_REDIRECT_URL: "http://localhost:8083/auth/callback"
+          KESTREL_OIDC_AUTH_URL: "http://localhost:9020/application/o/authorize/"
+          KESTREL_OIDC_TOKEN_URL: "http://authentik.authentik.svc.cluster.local:9000/application/o/token/"
+          KESTREL_OIDC_SCOPES: "openid email profile"
+          KESTREL_SESSION_TTL: "12h"
+          KESTREL_COOKIE_SECURE: "false"
           KESTREL_PUBLIC_URL: "http://localhost:8083"
           KESTREL_LOG_LEVEL: "info"
         ports:

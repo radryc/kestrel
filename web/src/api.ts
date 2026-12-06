@@ -6,6 +6,7 @@ import type {
   Inbox,
   Link,
   LinkKind,
+  Me,
   Project,
   State,
   Vote,
@@ -42,6 +43,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       /* ignore */
     }
+    if (res.status === 401) {
+      const returnTo = encodeURIComponent(window.location.pathname + window.location.search)
+      window.location.href = `/auth/login?return_to=${returnTo}`
+    }
     throw new ApiError(res.status, message)
   }
   if (res.status === 204) return undefined as T
@@ -53,6 +58,7 @@ function json(body: unknown): RequestInit {
 }
 
 export const api = {
+  me: () => request<Me>('/me'),
   projects: {
     list: () => request<Project[]>('/projects'),
     create: (inp: { key: string; name: string; description?: string }) =>
