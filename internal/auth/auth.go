@@ -45,16 +45,27 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (Authenticato
 	if log == nil {
 		log = slog.Default()
 	}
+	var (
+		authenticator Authenticator
+		err           error
+	)
 	switch cfg.AuthMode {
 	case "dev":
-		return devAuth{}, nil
+		authenticator = devAuth{}
 	case "token":
-		return &tokenAuth{token: cfg.Token}, nil
+		authenticator = &tokenAuth{token: cfg.Token}
 	case "oidc":
-		return newOIDC(ctx, cfg, log)
+		authenticator, err = newOIDC(ctx, cfg, log)
 	default:
 		return nil, errUnsupported(cfg.AuthMode)
 	}
+	if err != nil {
+		return nil, err
+	}
+	if token := strings.TrimSpace(cfg.APIToken); token != "" {
+		return &apiTokenAuth{token: token, next: authenticator}, nil
+	}
+	return authenticator, nil
 }
 
 // --- dev ---
@@ -123,6 +134,50 @@ func (a *tokenAuth) Callback(w http.ResponseWriter, r *http.Request) {
 
 func (a *tokenAuth) Logout(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
+}
+
+// --- static API token (machine clients) ---
+
+// apiTokenAuth accepts a long-lived bearer token for service-to-service
+// callers while delegating every other request to the configured interactive
+// authenticator. This lets a deployment run OIDC for humans and a static token
+// for agents or Doctor Sentinel at the same time.
+type apiTokenAuth struct {
+	token string
+	next  Authenticator
+}
+
+func (a *apiTokenAuth) Middleware(next http.Handler) http.Handler {
+	inner := a.next.Middleware(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if bypassPath(r.URL.Path) {
+			inner.ServeHTTP(w, r)
+			return
+		}
+		header := strings.TrimSpace(r.Header.Get("Authorization"))
+		token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+		if token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.token)) == 1 {
+			id := clean(r.Header.Get("X-Kestrel-Principal"))
+			if id == "" {
+				id = "api"
+			}
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, Principal{ID: id})))
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+}
+
+func (a *apiTokenAuth) Login(w http.ResponseWriter, r *http.Request) {
+	a.next.Login(w, r)
+}
+
+func (a *apiTokenAuth) Callback(w http.ResponseWriter, r *http.Request) {
+	a.next.Callback(w, r)
+}
+
+func (a *apiTokenAuth) Logout(w http.ResponseWriter, r *http.Request) {
+	a.next.Logout(w, r)
 }
 
 // --- shared helpers ---

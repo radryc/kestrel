@@ -423,6 +423,7 @@ No external services. SQLite and local attachments only.
 | `KESTREL_LEDGER_REQUIRED` | `false` | Fail mutations if mirror fails |
 | `KESTREL_AUTH_MODE` | `dev` | `dev`, `token`, or `oidc` |
 | `KESTREL_TOKEN` | empty | Static bearer token for `token` mode |
+| `KESTREL_API_TOKEN` | empty | Optional machine token accepted as `Authorization: Bearer` in any auth mode (e.g. Doctor Sentinel) |
 | `KESTREL_OIDC_ISSUER` | empty | In-cluster OIDC issuer (discovery/JWKS) |
 | `KESTREL_OIDC_CLIENT_ID` | empty | OAuth client id |
 | `KESTREL_OIDC_CLIENT_SECRET` | empty | OAuth client secret |

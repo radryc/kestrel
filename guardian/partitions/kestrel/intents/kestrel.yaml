@@ -49,6 +49,11 @@ spec:
           KESTREL_COOKIE_SECURE: "false"
           KESTREL_PUBLIC_URL: "http://localhost:8083"
           KESTREL_LOG_LEVEL: "info"
+          # Machine token for Doctor Sentinel. Doctor files non-critical alerts
+          # as issues while browser users keep signing in through OIDC.
+          # Create the MonoFS secret, then uncomment:
+          # KESTREL_API_TOKEN:
+          #   secret_ref: monofs-secret://kestrel/api-token
         ports:
           - containerPort: 8080
             name: http
