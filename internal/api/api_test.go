@@ -192,3 +192,28 @@ func TestUnauthorizedInTokenMode(t *testing.T) {
 		t.Fatalf("authorized = %d: %s", rec.Code, rec.Body)
 	}
 }
+
+func TestInboxReturnsEmptyArrays(t *testing.T) {
+	c := newClient(t)
+	rec := c.do(http.MethodGet, "/api/v1/inbox", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("inbox = %d: %s", rec.Code, rec.Body)
+	}
+	var body struct {
+		Assigned       json.RawMessage `json:"assigned"`
+		ReviewQueue    json.RawMessage `json:"reviewQueue"`
+		FailingChecks  json.RawMessage `json:"failingChecks"`
+		RecentActivity json.RawMessage `json:"recentActivity"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	for name, raw := range map[string]json.RawMessage{
+		"assigned": body.Assigned, "reviewQueue": body.ReviewQueue,
+		"failingChecks": body.FailingChecks, "recentActivity": body.RecentActivity,
+	} {
+		if string(raw) != "[]" {
+			t.Fatalf("%s = %s, want []", name, raw)
+		}
+	}
+}

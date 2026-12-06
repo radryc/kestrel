@@ -515,7 +515,13 @@ func (s *Store) ListChecks(ctx context.Context, reviewID string) ([]domain.Check
 // --- inbox ---
 
 func (s *Store) Inbox(ctx context.Context, principal string) (domain.Inbox, error) {
-	inbox := domain.Inbox{Principal: principal}
+	inbox := domain.Inbox{
+		Principal:      principal,
+		Assigned:       []domain.WorkItem{},
+		ReviewQueue:    []domain.WorkItem{},
+		FailingChecks:  []domain.WorkItem{},
+		RecentActivity: []domain.Event{},
+	}
 
 	assigned, err := s.ListWorkItems(ctx, store.WorkItemFilter{
 		Kind: domain.KindIssue, States: []domain.State{domain.StateOpen},

@@ -320,15 +320,20 @@ function InboxView({
   if (loading && !inbox) return <Spinner />
   if (!inbox) return <Empty title="No inbox data" />
 
+  const assigned = inbox.assigned ?? []
+  const reviewQueue = inbox.reviewQueue ?? []
+  const failingChecks = inbox.failingChecks ?? []
+  const recentActivity = inbox.recentActivity ?? []
+
   return (
     <div className="grid-2">
       <section className="panel">
         <h2>Reviews waiting</h2>
-        {inbox.reviewQueue.length === 0 ? (
+        {reviewQueue.length === 0 ? (
           <Empty title="No open reviews" hint="Nothing is waiting on a decision." />
         ) : (
           <div className="stack">
-            {inbox.reviewQueue.map((item) => (
+            {reviewQueue.map((item) => (
               <ReviewCard key={item.id} item={item} onOpen={onOpen} />
             ))}
           </div>
@@ -337,11 +342,11 @@ function InboxView({
 
       <section className="panel">
         <h2>Assigned to {inbox.principal}</h2>
-        {inbox.assigned.length === 0 ? (
+        {assigned.length === 0 ? (
           <Empty title="Nothing assigned" hint="You are clear." />
         ) : (
           <div className="stack">
-            {inbox.assigned.map((item) => (
+            {assigned.map((item) => (
               <WorkRow key={item.id} item={item} onOpen={onOpen} />
             ))}
           </div>
@@ -350,11 +355,11 @@ function InboxView({
 
       <section className="panel">
         <h2>Failing checks</h2>
-        {inbox.failingChecks.length === 0 ? (
+        {failingChecks.length === 0 ? (
           <Empty title="All checks green" />
         ) : (
           <div className="stack">
-            {inbox.failingChecks.map((item) => (
+            {failingChecks.map((item) => (
               <ReviewCard key={item.id} item={item} onOpen={onOpen} />
             ))}
           </div>
@@ -364,7 +369,7 @@ function InboxView({
       <section className="panel">
         <h2>Recent activity</h2>
         <div className="timeline compact">
-          {inbox.recentActivity.map((e) => (
+          {recentActivity.map((e) => (
             <div key={e.id} className="timeline-row">
               <span className="dot" />
               <span className="timeline-type">{e.type}</span>
