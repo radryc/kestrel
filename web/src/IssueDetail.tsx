@@ -1,27 +1,21 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from './api'
-import type { Detail, LinkKind } from './types'
+import type { Detail, Priority } from './types'
 import {
-  Badge,
-  Empty,
-  LinkCard,
+  Avatar,
+  KindIcon,
+  LabelPills,
   PriorityBadge,
   Spinner,
   StateBadge,
   fmtDate,
-  timeAgo,
+  kindLabel,
 } from './components'
+import { CheckCircleIcon, CircleDotIcon, XIcon } from './icons'
+import Activity from './Activity'
+import Evidence from './Evidence'
 
-const linkKinds: LinkKind[] = [
-  'trace',
-  'deploy',
-  'guardian',
-  'monofs',
-  'incident',
-  'repo',
-  'doc',
-  'url',
-]
+const priorities: Priority[] = ['low', 'medium', 'high', 'urgent']
 
 export default function IssueDetail({
   ref_,
@@ -33,11 +27,9 @@ export default function IssueDetail({
   onError: (message: string) => void
 }) {
   const [detail, setDetail] = useState<Detail | null>(null)
-  const [comment, setComment] = useState('')
-  const [linkKind, setLinkKind] = useState<LinkKind>('trace')
-  const [linkRef, setLinkRef] = useState('')
-  const [linkLabel, setLinkLabel] = useState('')
   const [busy, setBusy] = useState(false)
+  const [labelInput, setLabelInput] = useState('')
+  const [assigneeDraft, setAssigneeDraft] = useState('')
 
   const load = useCallback(async () => {
     try {
@@ -51,31 +43,17 @@ export default function IssueDetail({
     void load()
   }, [load])
 
+  useEffect(() => {
+    if (detail) setAssigneeDraft(detail.item.assignee || '')
+  }, [detail])
+
   if (!detail) return <Spinner />
   const { item } = detail
 
-  const addComment = async () => {
-    if (!comment.trim()) return
+  const patch = async (p: Record<string, unknown>) => {
     setBusy(true)
     try {
-      await api.items.comment('issues', ref_, comment)
-      setComment('')
-      await load()
-      onChanged()
-    } catch (e) {
-      onError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const addLink = async () => {
-    if (!linkRef.trim()) return
-    setBusy(true)
-    try {
-      await api.items.link('issues', ref_, { kind: linkKind, ref: linkRef, label: linkLabel })
-      setLinkRef('')
-      setLinkLabel('')
+      await api.issues.update(ref_, p)
       await load()
       onChanged()
     } catch (e) {
@@ -86,137 +64,204 @@ export default function IssueDetail({
   }
 
   const toggleState = async () => {
-    setBusy(true)
-    try {
-      await api.issues.update(ref_, { state: item.state === 'open' ? 'closed' : 'open' })
-      await load()
-      onChanged()
-    } catch (e) {
-      onError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
+    await patch({ state: item.state === 'open' ? 'closed' : 'open' })
+  }
+
+  const addLabel = async () => {
+    const value = labelInput.trim()
+    if (!value) return
+    setLabelInput('')
+    if (item.labels.includes(value)) return
+    await patch({ labels: [...item.labels, value] })
+  }
+
+  const removeLabel = async (label: string) => {
+    await patch({ labels: item.labels.filter((l) => l !== label) })
   }
 
   return (
     <article className="detail">
       <header className="detail-head">
-        <div className="detail-ref">{item.ref}</div>
+        <div className="detail-topline">
+          <KindIcon item={item} size={14} />
+          <span>{kindLabel(item)}</span>
+          <span className="dot-sep" />
+          <span className="detail-ref">{item.ref}</span>
+          <span className="dot-sep" />
+          <span>opened by {item.createdBy}</span>
+        </div>
         <h1>{item.title}</h1>
         <div className="row wrap">
           <StateBadge state={item.state} />
           <PriorityBadge priority={item.priority} />
-          {item.assignee && <Badge tone="info">owner {item.assignee}</Badge>}
-          {item.labels.map((label) => (
-            <Badge key={label} tone="neutral">
-              {label}
-            </Badge>
-          ))}
-        </div>
-        <div className="muted small">
-          opened by {item.createdBy} · {fmtDate(item.createdAt)}
-        </div>
-        <div className="row">
-          <button className="ghost" disabled={busy} onClick={() => void toggleState()}>
-            {item.state === 'open' ? 'Close issue' : 'Reopen issue'}
-          </button>
+          <LabelPills labels={item.labels} max={12} />
         </div>
       </header>
 
-      <section className="panel">
-        <h2>Description</h2>
-        {item.body ? <p className="markdown">{item.body}</p> : <p className="muted">No description.</p>}
-      </section>
-
-      <section className="panel">
-        <h2>Links</h2>
-        {detail.links.length === 0 ? (
-          <Empty title="No links" hint="Attach a trace, deploy, repo path, or URL." />
-        ) : (
-          <div className="stack">
-            {detail.links.map((l) => (
-              <LinkCard key={l.id} link={l} />
-            ))}
-          </div>
-        )}
-        <div className="form inline">
-          <div className="row">
-            <label>
-              Kind
-              <select value={linkKind} onChange={(e) => setLinkKind(e.target.value as LinkKind)}>
-                {linkKinds.map((k) => (
-                  <option key={k} value={k}>
-                    {k}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Reference
-              <input
-                value={linkRef}
-                onChange={(e) => setLinkRef(e.target.value)}
-                placeholder="trace://… / deploy://…"
-              />
-            </label>
-            <label>
-              Label
-              <input value={linkLabel} onChange={(e) => setLinkLabel(e.target.value)} placeholder="optional" />
-            </label>
-          </div>
-          <button className="primary" disabled={busy || !linkRef.trim()} onClick={() => void addLink()}>
-            Attach link
-          </button>
-        </div>
-      </section>
-
-      <section className="panel">
-        <h2>Thread</h2>
-        {detail.comments.length === 0 ? (
-          <Empty title="No comments" hint="Start the discussion." />
-        ) : (
-          <div className="stack">
-            {detail.comments.map((c) => (
-              <div className="comment" key={c.id}>
-                <div className="comment-head">
-                  <strong>{c.author}</strong>
-                  <span className="muted">{timeAgo(c.createdAt)}</span>
-                  {c.anchor && <code>{c.anchor}</code>}
-                </div>
-                <p className="markdown">{c.body}</p>
-              </div>
-            ))}
-          </div>
-        )}
-        <div className="form inline">
-          <label>
-            Reply
-            <textarea
-              value={comment}
-              onChange={(e) => setComment(e.target.value)}
-              rows={3}
-              placeholder="Add context, evidence, or a decision…"
-            />
-          </label>
-          <button className="primary" disabled={busy || !comment.trim()} onClick={() => void addComment()}>
-            Comment
-          </button>
-        </div>
-      </section>
-
-      <section className="panel">
-        <h2>Timeline</h2>
-        <div className="timeline">
-          {detail.events.map((e) => (
-            <div className="timeline-row" key={e.id}>
-              <span className="dot" />
-              <span className="timeline-type">{e.type}</span>
-              <span className="muted">by {e.actor}</span>
-              <span className="timeline-time">{timeAgo(e.createdAt)}</span>
+      <div className="detail-grid">
+        <div className="detail-main">
+          <section className="panel">
+            <div className="panel-head">
+              <h2>Description</h2>
             </div>
-          ))}
+            {item.body ? (
+              <p className="markdown">{item.body}</p>
+            ) : (
+              <p className="muted">No description yet.</p>
+            )}
+          </section>
+
+          <Evidence
+            itemKind="issues"
+            ref_={ref_}
+            links={detail.links}
+            onReload={load}
+            onChanged={onChanged}
+            onError={onError}
+          />
+
+          <Activity
+            itemKind="issues"
+            ref_={ref_}
+            detail={detail}
+            onReload={load}
+            onChanged={onChanged}
+            onError={onError}
+          />
         </div>
-      </section>
+
+        <aside className="detail-side">
+          <section className="panel">
+            <div className="panel-head">
+              <h2>Properties</h2>
+            </div>
+            <div className="prop-list">
+              <div className="prop-row">
+                <span className="prop-label">State</span>
+                <div className="prop-control">
+                  <button
+                    className="btn btn-secondary btn-sm prop-button"
+                    disabled={busy}
+                    onClick={() => void toggleState()}
+                    type="button"
+                  >
+                    {item.state === 'open' ? (
+                      <>
+                        <CheckCircleIcon size={13} /> Close issue
+                      </>
+                    ) : (
+                      <>
+                        <CircleDotIcon size={13} /> Reopen issue
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+              <div className="prop-row">
+                <span className="prop-label">Priority</span>
+                <select
+                  value={item.priority}
+                  disabled={busy}
+                  onChange={(e) => void patch({ priority: e.target.value })}
+                  aria-label="Priority"
+                >
+                  {priorities.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="prop-row">
+                <span className="prop-label">Assignee</span>
+                <input
+                  value={assigneeDraft}
+                  disabled={busy}
+                  placeholder="Unassigned"
+                  aria-label="Assignee"
+                  onChange={(e) => setAssigneeDraft(e.target.value)}
+                  onBlur={() => {
+                    if (assigneeDraft.trim() !== (item.assignee || '')) {
+                      void patch({ assignee: assigneeDraft.trim() })
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.currentTarget.blur()
+                  }}
+                />
+              </div>
+              <div className="prop-row prop-row-top">
+                <span className="prop-label">Labels</span>
+                <div className="labels-editor">
+                  {item.labels.map((label) => (
+                    <span className="label-pill editable" key={label}>
+                      {label}
+                      <button
+                        type="button"
+                        aria-label={`Remove label ${label}`}
+                        disabled={busy}
+                        onClick={() => void removeLabel(label)}
+                      >
+                        <XIcon size={10} />
+                      </button>
+                    </span>
+                  ))}
+                  <input
+                    className="label-add"
+                    value={labelInput}
+                    disabled={busy}
+                    placeholder="Add label"
+                    aria-label="Add label"
+                    onChange={(e) => setLabelInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        void addLabel()
+                      }
+                    }}
+                    onBlur={() => {
+                      if (labelInput.trim()) void addLabel()
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section className="panel">
+            <div className="panel-head">
+              <h2>Details</h2>
+            </div>
+            <div className="meta-list">
+              <div className="meta-row">
+                <span className="meta-label">Opened by</span>
+                <span className="meta-value meta-user">
+                  <Avatar name={item.createdBy} />
+                  {item.createdBy}
+                </span>
+              </div>
+              <div className="meta-row">
+                <span className="meta-label">Created</span>
+                <span className="meta-value">{fmtDate(item.createdAt)}</span>
+              </div>
+              <div className="meta-row">
+                <span className="meta-label">Updated</span>
+                <span className="meta-value">{fmtDate(item.updatedAt)}</span>
+              </div>
+              <div className="meta-row">
+                <span className="meta-label">Reference</span>
+                <span className="meta-value">
+                  <code>{item.ref}</code>
+                </span>
+              </div>
+              <div className="meta-row">
+                <span className="meta-label">Project</span>
+                <span className="meta-value">{item.projectKey}</span>
+              </div>
+            </div>
+          </section>
+        </aside>
+      </div>
     </article>
   )
 }

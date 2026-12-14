@@ -266,7 +266,21 @@ func (s *Store) ListWorkItems(ctx context.Context, f store.WorkItemFilter) ([]do
 		}
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	// Reviews carry their votes/checks in list responses so board cards and the
+	// inbox can show readiness without a detail fetch per row. The single
+	// SQLite connection requires the cursor above to be closed first.
+	for i := range out {
+		if out[i].Kind != domain.KindReview {
+			continue
+		}
+		out[i].Votes, _ = s.ListVotes(ctx, out[i].ID)
+		out[i].Checks, _ = s.ListChecks(ctx, out[i].ID)
+	}
+	return out, nil
 }
 
 func (s *Store) UpdateWorkItem(ctx context.Context, item domain.WorkItem) error {

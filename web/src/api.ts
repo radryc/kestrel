@@ -81,6 +81,8 @@ export const api = {
       ),
     create: (key: string, inp: CreateWorkItemInput) =>
       request<WorkItem>(`/projects/${key}/reviews`, { method: 'POST', ...json(inp) }),
+    update: (ref: string, patch: Record<string, unknown>) =>
+      request<WorkItem>(`/reviews/${ref}`, { method: 'PATCH', ...json(patch) }),
     decide: (ref: string, decision: VoteDecision, comment: string) =>
       request<WorkItem>(`/reviews/${ref}/decision`, {
         method: 'POST',
