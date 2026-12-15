@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"github.com/radryc/kestrel/internal/auth"
 	"github.com/radryc/kestrel/internal/buildinfo"
 	"github.com/radryc/kestrel/internal/domain"
+	"github.com/radryc/kestrel/internal/service"
 	"github.com/radryc/kestrel/internal/store"
 )
 
@@ -38,7 +40,7 @@ func (s *Server) meta(w http.ResponseWriter, _ *http.Request) {
 		"publicURL": s.cfg.PublicURL,
 		"capabilities": []string{
 			"projects", "issues", "reviews", "comments", "links", "events",
-			"votes", "checks", "inbox", "ledger",
+			"votes", "checks", "inbox", "ledger", "issue-types", "workflows", "oncall",
 		},
 	})
 }
@@ -316,6 +318,42 @@ func (s *Server) listVotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, votes)
+}
+
+// --- on-call ---
+
+func (s *Server) onCallStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.svc.OnCallConfigured() {
+		writeJSON(w, http.StatusOK, map[string]any{"configured": false})
+		return
+	}
+	info, err := s.svc.CurrentOnCall(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"configured": true,
+			"assignee":   "",
+			"error":      err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured": true,
+		"assignee":   info.Assignee,
+		"source":     info.Source,
+	})
+}
+
+func (s *Server) syncOnCall(w http.ResponseWriter, r *http.Request) {
+	res, err := s.svc.SyncOnCallAssignments(r.Context(), principal(r))
+	if err != nil {
+		if errors.Is(err, service.ErrOnCallNotConfigured) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		writeError(w, http.StatusBadGateway, "upstream_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // --- inbox ---

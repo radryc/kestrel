@@ -110,3 +110,34 @@ func TestOIDCDefaultsAndHelpers(t *testing.T) {
 		t.Fatal("negative ttl should fail")
 	}
 }
+
+func TestOnCallConfig(t *testing.T) {
+	t.Setenv("KESTREL_AUTH_MODE", "dev")
+	t.Setenv("KESTREL_ONCALL_URL", "")
+	t.Setenv("KESTREL_ONCALL_TOKEN", "")
+	t.Setenv("KESTREL_ONCALL_LABEL", "")
+	t.Setenv("KESTREL_ONCALL_SYNC_INTERVAL", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load defaults: %v", err)
+	}
+	if cfg.OnCallURL != "" || cfg.OnCallLabel != "oncall" || cfg.OnCallSyncInterval != time.Minute {
+		t.Fatalf("on-call defaults = %+v", cfg)
+	}
+	t.Setenv("KESTREL_ONCALL_URL", " http://fcb.internal:8080 ")
+	t.Setenv("KESTREL_ONCALL_TOKEN", " secret ")
+	t.Setenv("KESTREL_ONCALL_LABEL", "pager")
+	t.Setenv("KESTREL_ONCALL_SYNC_INTERVAL", "30s")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("load on-call: %v", err)
+	}
+	if cfg.OnCallURL != "http://fcb.internal:8080" || cfg.OnCallToken != "secret" || cfg.OnCallLabel != "pager" || cfg.OnCallSyncInterval != 30*time.Second {
+		t.Fatalf("on-call config = %+v", cfg)
+	}
+	t.Setenv("KESTREL_ONCALL_SYNC_INTERVAL", "banana")
+	cfg, err = Load()
+	if err != nil || cfg.OnCallSyncInterval != time.Minute {
+		t.Fatalf("invalid interval fallback = %+v, %v", cfg, err)
+	}
+}

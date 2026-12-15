@@ -85,6 +85,8 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/v1/inbox", s.inbox)
 	s.mux.HandleFunc("GET /api/v1/events", s.recentEvents)
+	s.mux.HandleFunc("GET /api/v1/oncall", s.onCallStatus)
+	s.mux.HandleFunc("POST /api/v1/oncall/sync", s.syncOnCall)
 
 	s.mux.Handle("/", s.web)
 }

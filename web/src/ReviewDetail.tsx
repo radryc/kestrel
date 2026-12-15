@@ -63,10 +63,12 @@ function VoteRow({ vote }: { vote: Vote }) {
 
 export default function ReviewDetail({
   ref_,
+  refresh = 0,
   onChanged,
   onError,
 }: {
   ref_: string
+  refresh?: number
   onChanged: () => void
   onError: (message: string) => void
 }) {
@@ -90,7 +92,7 @@ export default function ReviewDetail({
 
   useEffect(() => {
     void load()
-  }, [load])
+  }, [load, refresh])
 
   useEffect(() => {
     if (detail) setAssigneeDraft(detail.item.assignee || '')
@@ -446,6 +448,7 @@ export default function ReviewDetail({
                   disabled={busy}
                   placeholder="Unassigned"
                   aria-label="Assignee"
+                  list="kestrel-assignees"
                   onChange={(e) => setAssigneeDraft(e.target.value)}
                   onBlur={() => {
                     if (assigneeDraft.trim() !== (item.assignee || '')) {

@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { Check, Event, Link, LinkKind, Priority, State, WorkItem } from './types'
+import type { Check, Event, IssueType, Link, LinkKind, Priority, State, WorkItem } from './types'
 import type { Vote } from './types'
 import {
   AlertTriangleIcon,
   CheckCircleIcon,
   CircleDotIcon,
+  ClockIcon,
   CircleIcon,
   CopyIcon,
   FileTextIcon,
@@ -39,23 +40,85 @@ export function Badge({
 
 const stateTone: Record<State, 'neutral' | 'ok' | 'warn' | 'bad' | 'info' | 'ai'> = {
   open: 'info',
+  in_progress: 'info',
+  in_review: 'ai',
+  blocked: 'warn',
   closed: 'neutral',
+  wont_fix: 'warn',
+  duplicate: 'neutral',
   approved: 'ok',
   rejected: 'bad',
   merged: 'ai',
 }
 
+export function stateLabel(state: State): string {
+  switch (state) {
+    case 'in_progress': return 'In progress'
+    case 'in_review': return 'In review'
+    case 'wont_fix': return "Won't fix"
+    case 'closed': return 'Closed'
+    case 'duplicate': return 'Duplicate'
+    case 'blocked': return 'Blocked'
+    case 'approved': return 'Approved'
+    case 'rejected': return 'Rejected'
+    case 'merged': return 'Merged'
+    default: return 'Open'
+  }
+}
+
+export function isIssueDone(state: State): boolean {
+  return state === 'closed' || state === 'wont_fix' || state === 'duplicate'
+}
+
 export function StateBadge({ state }: { state: State }) {
-  return <Badge tone={stateTone[state]}>{state}</Badge>
+  return <Badge tone={stateTone[state]}>{stateLabel(state)}</Badge>
 }
 
 export function StateIcon({ state, size = 16 }: { state: State; size?: number }) {
-  const label = state
+  const label = stateLabel(state)
   if (state === 'approved') return <CheckCircleIcon size={size} className="state-icon state-approved" title={label} />
   if (state === 'rejected') return <XCircleIcon size={size} className="state-icon state-rejected" title={label} />
   if (state === 'merged') return <GitMergeIcon size={size} className="state-icon state-merged" title={label} />
   if (state === 'closed') return <CheckCircleIcon size={size} className="state-icon state-closed" title={label} />
+  if (state === 'wont_fix') return <XCircleIcon size={size} className="state-icon state-wont_fix" title={label} />
+  if (state === 'duplicate') return <CopyIcon size={size} className="state-icon state-duplicate" title={label} />
+  if (state === 'blocked') return <AlertTriangleIcon size={size} className="state-icon state-blocked" title={label} />
+  if (state === 'in_progress') return <ClockIcon size={size} className="state-icon state-in_progress" title={label} />
+  if (state === 'in_review') return <ReviewIcon size={size} className="state-icon state-in_review" title={label} />
   return <CircleDotIcon size={size} className="state-icon state-open" title={label} />
+}
+
+export const issueTypes: IssueType[] = ['bug', 'feature', 'task', 'chore']
+
+const issueTypeMeta: Record<IssueType, { label: string; tone: 'neutral' | 'ok' | 'warn' | 'bad' | 'info' | 'ai' }> = {
+  bug: { label: 'Bug', tone: 'bad' },
+  feature: { label: 'Feature', tone: 'ai' },
+  task: { label: 'Task', tone: 'info' },
+  chore: { label: 'Chore', tone: 'neutral' },
+}
+
+export function issueTypeLabel(type?: IssueType | string): string {
+  const key = (type || 'task') as IssueType
+  return issueTypeMeta[key]?.label || 'Task'
+}
+
+export function IssueTypeBadge({ type }: { type?: IssueType | string }) {
+  const key = ((type || 'task') as IssueType) in issueTypeMeta ? ((type || 'task') as IssueType) : 'task'
+  const meta = issueTypeMeta[key]
+  return <Badge tone={meta.tone}>{meta.label}</Badge>
+}
+
+export function IssueTypeIcon({ type, size = 14 }: { type?: IssueType | string; size?: number }) {
+  const key = ((type || 'task') as IssueType) in issueTypeMeta ? ((type || 'task') as IssueType) : 'task'
+  const meta = issueTypeMeta[key]
+  return (
+    <span className={`type-icon type-${key}`} title={`${meta.label} issue`} aria-label={`${meta.label} issue`}>
+      {key === 'bug' && <AlertTriangleIcon size={size} />}
+      {key === 'feature' && <RocketIcon size={size} />}
+      {key === 'task' && <CheckCircleIcon size={size} />}
+      {key === 'chore' && <FileTextIcon size={size} />}
+    </span>
+  )
 }
 
 const priorityTone: Record<Priority, 'neutral' | 'ok' | 'warn' | 'bad' | 'info'> = {
@@ -220,6 +283,7 @@ export function VotesSummary({ votes }: { votes?: Vote[] }) {
 const eventLabels: Record<string, string> = {
   'issue.created': 'created this issue',
   'issue.updated': 'updated the issue',
+  'issue.auto_assigned': 'reassigned an on-call issue',
   'review.created': 'opened this review',
   'review.updated': 'updated the review',
   'review.decision': 'recorded a decision',
@@ -239,6 +303,10 @@ export function eventLabel(e: Event): string {
   if (e.type === 'issue.updated' || e.type === 'review.updated') {
     const keys = Object.keys(p)
     if (keys.length > 0) return `updated ${keys.join(', ')}`
+  }
+  if (e.type === 'issue.auto_assigned' && typeof p.assignee === 'string') {
+    const previous = typeof p.previous === 'string' && p.previous ? ` from ${p.previous}` : ''
+    return `auto-assigned on-call issue${previous} to ${p.assignee}`
   }
   if (e.type === 'review.decision' && typeof p.decision === 'string') {
     const d = p.decision
@@ -374,6 +442,7 @@ export function WorkRow({
       <StateIcon state={item.state} />
       <span className="row-ref">{item.ref}</span>
       <span className="row-title">
+        <IssueTypeIcon type={item.issueType} />
         <span className="row-title-text">{item.title}</span>
         <LabelPills labels={item.labels} />
       </span>

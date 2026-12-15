@@ -24,6 +24,14 @@ type Config struct {
 	PublicURL string
 	LogLevel  string
 
+	// On-call auto-assignment (optional). OnCallURL points at an FCB/Doctor
+	// status endpoint; issues labelled OnCallLabel are assigned to the current
+	// on-caller on create and reassigned when the shift changes.
+	OnCallURL          string
+	OnCallToken        string
+	OnCallLabel        string
+	OnCallSyncInterval time.Duration
+
 	// OIDC browser login (auth mode "oidc").
 	OIDCIssuer       string
 	OIDCClientID     string
@@ -41,25 +49,29 @@ type Config struct {
 func Load() (Config, error) {
 	publicURL := strings.TrimRight(os.Getenv("KESTREL_PUBLIC_URL"), "/")
 	cfg := Config{
-		Listen:           env("KESTREL_LISTEN", ":8080"),
-		DBPath:           env("KESTREL_DB", "./kestrel.db"),
-		LedgerDir:        strings.TrimSpace(os.Getenv("KESTREL_LEDGER_DIR")),
-		LedgerRequired:   envBool("KESTREL_LEDGER_REQUIRED", false),
-		AuthMode:         strings.ToLower(env("KESTREL_AUTH_MODE", "dev")),
-		Token:            os.Getenv("KESTREL_TOKEN"),
-		APIToken:         strings.TrimSpace(os.Getenv("KESTREL_API_TOKEN")),
-		PublicURL:        publicURL,
-		LogLevel:         strings.ToLower(env("KESTREL_LOG_LEVEL", "info")),
-		OIDCIssuer:       strings.TrimSpace(os.Getenv("KESTREL_OIDC_ISSUER")),
-		OIDCClientID:     strings.TrimSpace(os.Getenv("KESTREL_OIDC_CLIENT_ID")),
-		OIDCClientSecret: strings.TrimSpace(os.Getenv("KESTREL_OIDC_CLIENT_SECRET")),
-		OIDCRedirectURL:  strings.TrimSpace(os.Getenv("KESTREL_OIDC_REDIRECT_URL")),
-		OIDCAuthURL:      strings.TrimSpace(os.Getenv("KESTREL_OIDC_AUTH_URL")),
-		OIDCTokenURL:     strings.TrimSpace(os.Getenv("KESTREL_OIDC_TOKEN_URL")),
-		OIDCScopes:       env("KESTREL_OIDC_SCOPES", "openid email profile"),
-		OIDCAllowEmails:  splitCSV(os.Getenv("KESTREL_OIDC_ALLOWED_EMAILS")),
-		SessionTTL:       envDuration("KESTREL_SESSION_TTL", 12*time.Hour),
-		CookieSecure:     envBool("KESTREL_COOKIE_SECURE", strings.HasPrefix(publicURL, "https://")),
+		Listen:             env("KESTREL_LISTEN", ":8080"),
+		DBPath:             env("KESTREL_DB", "./kestrel.db"),
+		LedgerDir:          strings.TrimSpace(os.Getenv("KESTREL_LEDGER_DIR")),
+		LedgerRequired:     envBool("KESTREL_LEDGER_REQUIRED", false),
+		AuthMode:           strings.ToLower(env("KESTREL_AUTH_MODE", "dev")),
+		Token:              os.Getenv("KESTREL_TOKEN"),
+		APIToken:           strings.TrimSpace(os.Getenv("KESTREL_API_TOKEN")),
+		PublicURL:          publicURL,
+		LogLevel:           strings.ToLower(env("KESTREL_LOG_LEVEL", "info")),
+		OnCallURL:          strings.TrimSpace(os.Getenv("KESTREL_ONCALL_URL")),
+		OnCallToken:        strings.TrimSpace(os.Getenv("KESTREL_ONCALL_TOKEN")),
+		OnCallLabel:        env("KESTREL_ONCALL_LABEL", "oncall"),
+		OnCallSyncInterval: envDuration("KESTREL_ONCALL_SYNC_INTERVAL", time.Minute),
+		OIDCIssuer:         strings.TrimSpace(os.Getenv("KESTREL_OIDC_ISSUER")),
+		OIDCClientID:       strings.TrimSpace(os.Getenv("KESTREL_OIDC_CLIENT_ID")),
+		OIDCClientSecret:   strings.TrimSpace(os.Getenv("KESTREL_OIDC_CLIENT_SECRET")),
+		OIDCRedirectURL:    strings.TrimSpace(os.Getenv("KESTREL_OIDC_REDIRECT_URL")),
+		OIDCAuthURL:        strings.TrimSpace(os.Getenv("KESTREL_OIDC_AUTH_URL")),
+		OIDCTokenURL:       strings.TrimSpace(os.Getenv("KESTREL_OIDC_TOKEN_URL")),
+		OIDCScopes:         env("KESTREL_OIDC_SCOPES", "openid email profile"),
+		OIDCAllowEmails:    splitCSV(os.Getenv("KESTREL_OIDC_ALLOWED_EMAILS")),
+		SessionTTL:         envDuration("KESTREL_SESSION_TTL", 12*time.Hour),
+		CookieSecure:       envBool("KESTREL_COOKIE_SECURE", strings.HasPrefix(publicURL, "https://")),
 	}
 
 	switch cfg.AuthMode {

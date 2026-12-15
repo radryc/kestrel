@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, principal as storedPrincipal, setPrincipal } from './api'
-import type { Inbox, Priority, Project, ReviewKind, State, WorkItem } from './types'
+import type { Inbox, OnCallStatus, Priority, Project, ReviewKind, State, WorkItem } from './types'
 import {
   Avatar,
   Empty,
@@ -11,6 +11,8 @@ import {
   WorkRow,
   eventLabel,
   fmtDate,
+  isIssueDone,
+  stateLabel,
   timeAgo,
 } from './components'
 import {
@@ -50,6 +52,9 @@ export default function App() {
   const [createMode, setCreateMode] = useState<null | 'issue' | 'review' | 'project'>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [oncall, setOncall] = useState<OnCallStatus | null>(null)
+  const [oncallSyncing, setOncallSyncing] = useState(false)
+  const [syncNote, setSyncNote] = useState('')
 
   useEffect(() => {
     Promise.all([api.me(), api.projects.list()])
@@ -84,6 +89,21 @@ export default function App() {
       cancelled = true
     }
   }, [projectKey, refresh])
+
+  useEffect(() => {
+    let cancelled = false
+    api
+      .oncall.status()
+      .then((status) => {
+        if (!cancelled) setOncall(status)
+      })
+      .catch(() => {
+        if (!cancelled) setOncall(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [refresh])
 
   useEffect(() => {
     let cancelled = false
@@ -153,7 +173,7 @@ export default function App() {
   const project = projects.find((p) => p.key === projectKey)
   const issueItems = useMemo(() => items.filter((i) => i.kind === 'issue'), [items])
   const reviewItems = useMemo(() => items.filter((i) => i.kind === 'review'), [items])
-  const openIssues = issueItems.filter((i) => i.state === 'open').length
+  const openIssues = issueItems.filter((i) => !isIssueDone(i.state)).length
   const openReviews = reviewItems.filter((i) => i.state === 'open').length
   const inboxCount = inbox
     ? new Set([
@@ -161,6 +181,29 @@ export default function App() {
         ...inbox.reviewQueue.map((i) => i.id),
       ]).size
     : 0
+  const assigneeOptions = useMemo(() => {
+    const set = new Set<string>()
+    for (const item of items) {
+      if (item.assignee) set.add(item.assignee)
+      if (item.createdBy) set.add(item.createdBy)
+    }
+    if (principalId) set.add(principalId)
+    if (oncall?.assignee) set.add(oncall.assignee)
+    return Array.from(set).sort((a, b) => a.localeCompare(b))
+  }, [items, principalId, oncall])
+
+  const syncOncall = useCallback(async () => {
+    setOncallSyncing(true)
+    try {
+      const res = await api.oncall.sync()
+      setSyncNote(res.updated > 0 ? `${res.updated} reassigned to ${res.assignee}` : `Up to date · ${res.assignee}`)
+      changed()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setOncallSyncing(false)
+    }
+  }, [changed])
 
   return (
     <>
@@ -187,6 +230,11 @@ export default function App() {
         />
       ) : (
         <div className="app-shell">
+          <datalist id="kestrel-assignees">
+            {assigneeOptions.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
           <Sidebar
             open={sidebarOpen}
             projects={projects}
@@ -212,6 +260,10 @@ export default function App() {
               setPaletteOpen(true)
               setSidebarOpen(false)
             }}
+            oncall={oncall}
+            oncallSyncing={oncallSyncing}
+            syncNote={syncNote}
+            onSyncOncall={() => void syncOncall()}
           />
 
           {sidebarOpen && (
@@ -233,9 +285,9 @@ export default function App() {
                     Back
                   </button>
                   {selection.kind === 'issue' ? (
-                    <IssueDetail ref_={selection.ref} onChanged={changed} onError={setError} />
+                    <IssueDetail ref_={selection.ref} refresh={refresh} onChanged={changed} onError={setError} />
                   ) : (
-                    <ReviewDetail ref_={selection.ref} onChanged={changed} onError={setError} />
+                    <ReviewDetail ref_={selection.ref} refresh={refresh} onChanged={changed} onError={setError} />
                   )}
                 </div>
               ) : view === 'inbox' ? (
@@ -371,6 +423,10 @@ function Sidebar({
   onNewProject,
   onNew,
   onPalette,
+  oncall,
+  oncallSyncing,
+  syncNote,
+  onSyncOncall,
 }: {
   open: boolean
   projects: Project[]
@@ -387,6 +443,10 @@ function Sidebar({
   onNewProject: () => void
   onNew: (kind: 'issue' | 'review') => void
   onPalette: () => void
+  oncall: OnCallStatus | null
+  oncallSyncing: boolean
+  syncNote: string
+  onSyncOncall: () => void
 }) {
   return (
     <aside className={`sidebar ${open ? 'open' : ''}`}>
@@ -466,6 +526,29 @@ function Sidebar({
       </button>
 
       <div className="sidebar-footer">
+        {oncall?.configured && (
+          <div className="oncall-card">
+            <div className="oncall-head">
+              <span className="oncall-dot" aria-hidden />
+              <span>Current on-call</span>
+            </div>
+            <div className="oncall-row">
+              <Avatar name={oncall.assignee || 'oncall'} size="sm" />
+              <div className="oncall-info">
+                <strong>{oncall.assignee || (oncall.error ? 'Unavailable' : 'Unknown')}</strong>
+                <span>{oncall.error ? 'Provider error' : syncNote || oncall.source || 'Auto-assign enabled'}</span>
+              </div>
+              <button
+                className="link-btn"
+                onClick={onSyncOncall}
+                disabled={oncallSyncing}
+                title="Reassign active oncall-labelled issues to the current on-call engineer"
+              >
+                {oncallSyncing ? 'Syncing…' : 'Sync'}
+              </button>
+            </div>
+          </div>
+        )}
         {authMode === 'dev' ? (
           <div className="principal-switch">
             <Avatar name={principalId} size="md" />
@@ -712,14 +795,15 @@ function TrackView({
   onOpen: (item: WorkItem) => void
   onNewIssue: () => void
 }) {
-  const [stateFilter, setStateFilter] = useState<'open' | 'closed' | 'all'>('open')
+  const [stateFilter, setStateFilter] = useState<'active' | 'closed' | 'all'>('active')
+  const [statusFilter, setStatusFilter] = useState<'all' | State>('all')
   const [priorityFilter, setPriorityFilter] = useState<'all' | Priority>('all')
   const [query, setQuery] = useState('')
 
   const counts = useMemo(
     () => ({
-      open: items.filter((i) => i.state === 'open').length,
-      closed: items.filter((i) => i.state === 'closed').length,
+      active: items.filter((i) => !isIssueDone(i.state)).length,
+      closed: items.filter((i) => isIssueDone(i.state)).length,
       all: items.length,
     }),
     [items],
@@ -730,17 +814,21 @@ function TrackView({
     return items
       .filter(
         (i) =>
-          (stateFilter === 'all' || i.state === stateFilter) &&
+          (stateFilter === 'all' ||
+            (stateFilter === 'active' ? !isIssueDone(i.state) : isIssueDone(i.state))) &&
+          (statusFilter === 'all' || i.state === statusFilter) &&
           (priorityFilter === 'all' || i.priority === priorityFilter) &&
           (!q ||
             [i.ref, i.title, i.assignee, ...(i.labels || [])].join(' ').toLowerCase().includes(q)),
       )
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-  }, [items, stateFilter, priorityFilter, query])
+  }, [items, stateFilter, statusFilter, priorityFilter, query])
 
-  const hasFilters = stateFilter !== 'open' || priorityFilter !== 'all' || query.trim() !== ''
+  const hasFilters =
+    stateFilter !== 'active' || statusFilter !== 'all' || priorityFilter !== 'all' || query.trim() !== ''
   const clearFilters = () => {
-    setStateFilter('open')
+    setStateFilter('active')
+    setStatusFilter('all')
     setPriorityFilter('all')
     setQuery('')
   }
@@ -759,7 +847,7 @@ function TrackView({
 
       <div className="toolbar">
         <div className="segmented" role="tablist" aria-label="Issue state">
-          {(['open', 'closed', 'all'] as const).map((s) => (
+          {(['active', 'closed', 'all'] as const).map((s) => (
             <button
               key={s}
               role="tab"
@@ -782,6 +870,23 @@ function TrackView({
             aria-label="Filter issues"
           />
         </div>
+        <select
+          className="toolbar-select"
+          value={statusFilter}
+          onChange={(e) => {
+            const next = e.target.value as 'all' | State
+            setStatusFilter(next)
+            if (next !== 'all') setStateFilter('all')
+          }}
+          aria-label="Status filter"
+        >
+          <option value="all">Any status</option>
+          {(['open', 'in_progress', 'in_review', 'blocked', 'closed', 'wont_fix', 'duplicate'] as State[]).map((state) => (
+            <option key={state} value={state}>
+              {stateLabel(state)}
+            </option>
+          ))}
+        </select>
         <select
           className="toolbar-select"
           value={priorityFilter}

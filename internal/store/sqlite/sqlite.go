@@ -59,7 +59,44 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("sqlite: migrate: %w", err)
 	}
+	if err := ensureColumn(ctx, db, "work_items", "issue_type", "TEXT NOT NULL DEFAULT 'task'"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("sqlite: migrate issue_type: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+func ensureColumn(ctx context.Context, db *sql.DB, table, column, definition string) error {
+	rows, err := db.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == column {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if found {
+		return nil
+	}
+	_, err = db.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+column+" "+definition)
+	return err
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -156,11 +193,11 @@ func (s *Store) CreateWorkItem(ctx context.Context, item *domain.WorkItem) error
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO work_items (
-			id, project_id, kind, number, title, body, state, priority, assignee,
+			id, project_id, kind, issue_type, number, title, body, state, priority, assignee,
 			labels, review_kind, subject_ref, risk, decision, decided_by, decided_at,
 			created_by, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		item.ID, item.ProjectID, string(item.Kind), item.Number, item.Title, item.Body,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		item.ID, item.ProjectID, string(item.Kind), item.IssueType, item.Number, item.Title, item.Body,
 		string(item.State), string(item.Priority), item.Assignee, string(labels),
 		item.ReviewKind, item.SubjectRef, item.Risk, item.Decision, item.DecidedBy,
 		nullTime(item.DecidedAt), item.CreatedBy, tstr(item.CreatedAt), tstr(item.UpdatedAt))
@@ -177,7 +214,7 @@ func (s *Store) CreateWorkItem(ctx context.Context, item *domain.WorkItem) error
 }
 
 const workItemSelect = `
-	SELECT w.id, w.project_id, p.key, w.kind, w.number, w.title, w.body, w.state,
+	SELECT w.id, w.project_id, p.key, w.kind, w.issue_type, w.number, w.title, w.body, w.state,
 	       w.priority, w.assignee, w.labels, w.review_kind, w.subject_ref, w.risk,
 	       w.decision, w.decided_by, w.decided_at, w.created_by, w.created_at,
 	       w.updated_at,
@@ -294,11 +331,11 @@ func (s *Store) UpdateWorkItem(ctx context.Context, item domain.WorkItem) error 
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE work_items SET
 			title = ?, body = ?, state = ?, priority = ?, assignee = ?, labels = ?,
-			review_kind = ?, subject_ref = ?, risk = ?, decision = ?, decided_by = ?,
+			issue_type = ?, review_kind = ?, subject_ref = ?, risk = ?, decision = ?, decided_by = ?,
 			decided_at = ?, updated_at = ?
 		WHERE id = ?`,
 		item.Title, item.Body, string(item.State), string(item.Priority), item.Assignee,
-		string(labels), item.ReviewKind, item.SubjectRef, item.Risk, item.Decision,
+		string(labels), item.IssueType, item.ReviewKind, item.SubjectRef, item.Risk, item.Decision,
 		item.DecidedBy, nullTime(item.DecidedAt), tstr(item.UpdatedAt), item.ID)
 	if err != nil {
 		return fmt.Errorf("sqlite: update work item: %w", err)
@@ -538,7 +575,7 @@ func (s *Store) Inbox(ctx context.Context, principal string) (domain.Inbox, erro
 	}
 
 	assigned, err := s.ListWorkItems(ctx, store.WorkItemFilter{
-		Kind: domain.KindIssue, States: []domain.State{domain.StateOpen},
+		Kind: domain.KindIssue, States: domain.ActiveIssueStates(),
 		Assignee: principal, Limit: 50,
 	})
 	if err != nil {
@@ -603,7 +640,7 @@ func scanWorkItem(sc rowScanner) (domain.WorkItem, error) {
 	var decidedAt sql.NullString
 
 	err := sc.Scan(
-		&item.ID, &item.ProjectID, &projectKey, &kind, &item.Number, &item.Title,
+		&item.ID, &item.ProjectID, &projectKey, &kind, &item.IssueType, &item.Number, &item.Title,
 		&item.Body, &state, &priority, &item.Assignee, &labels, &item.ReviewKind,
 		&item.SubjectRef, &item.Risk, &item.Decision, &item.DecidedBy, &decidedAt,
 		&item.CreatedBy, &created, &updated, &item.CommentCount,

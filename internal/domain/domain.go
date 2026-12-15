@@ -27,6 +27,24 @@ const (
 	PriorityUrgent Priority = "urgent"
 )
 
+// IssueType is the first-class classification of an issue.
+type IssueType string
+
+const (
+	IssueTypeBug     IssueType = "bug"
+	IssueTypeFeature IssueType = "feature"
+	IssueTypeTask    IssueType = "task"
+	IssueTypeChore   IssueType = "chore"
+)
+
+func (t IssueType) Valid() bool {
+	switch t {
+	case IssueTypeBug, IssueTypeFeature, IssueTypeTask, IssueTypeChore:
+		return true
+	}
+	return false
+}
+
 func (p Priority) Valid() bool {
 	switch p {
 	case PriorityLow, PriorityMedium, PriorityHigh, PriorityUrgent:
@@ -40,19 +58,55 @@ func (p Priority) Valid() bool {
 type State string
 
 const (
-	StateOpen     State = "open"
-	StateClosed   State = "closed"
-	StateApproved State = "approved"
-	StateRejected State = "rejected"
-	StateMerged   State = "merged"
+	StateOpen       State = "open"
+	StateInProgress State = "in_progress"
+	StateInReview   State = "in_review"
+	StateBlocked    State = "blocked"
+	StateClosed     State = "closed"
+	StateWontFix    State = "wont_fix"
+	StateDuplicate  State = "duplicate"
+	StateApproved   State = "approved"
+	StateRejected   State = "rejected"
+	StateMerged     State = "merged"
 )
 
+// Valid reports whether the state belongs to either workflow.
 func (s State) Valid() bool {
+	return s.ValidIssue() || s.ValidReview()
+}
+
+// ValidIssue reports whether the state is a legal issue workflow state.
+func (s State) ValidIssue() bool {
 	switch s {
-	case StateOpen, StateClosed, StateApproved, StateRejected, StateMerged:
+	case StateOpen, StateInProgress, StateInReview, StateBlocked,
+		StateClosed, StateWontFix, StateDuplicate:
 		return true
 	}
 	return false
+}
+
+// ValidReview reports whether the state is a legal review decision state.
+func (s State) ValidReview() bool {
+	switch s {
+	case StateOpen, StateApproved, StateRejected, StateMerged:
+		return true
+	}
+	return false
+}
+
+// IsDone reports whether an issue state is terminal/closed.
+func (s State) IsDone() bool {
+	switch s {
+	case StateClosed, StateWontFix, StateDuplicate:
+		return true
+	}
+	return false
+}
+
+// ActiveIssueStates returns the non-terminal issue states used by inbox and
+// on-call assignment queries.
+func ActiveIssueStates() []State {
+	return []State{StateOpen, StateInProgress, StateInReview, StateBlocked}
 }
 
 // ReviewKind describes what is being decided.
@@ -147,6 +201,7 @@ type WorkItem struct {
 	ProjectID  string     `json:"projectId"`
 	ProjectKey string     `json:"projectKey"`
 	Kind       Kind       `json:"kind"`
+	IssueType  string     `json:"issueType,omitempty"`
 	Number     int        `json:"number"`
 	Ref        string     `json:"ref"`
 	Title      string     `json:"title"`
@@ -243,18 +298,27 @@ type CreateWorkItemInput struct {
 	Priority   Priority `json:"priority"`
 	Assignee   string   `json:"assignee"`
 	Labels     []string `json:"labels"`
+	IssueType  string   `json:"issueType"`
 	ReviewKind string   `json:"reviewKind"`
 	SubjectRef string   `json:"subjectRef"`
 	Risk       string   `json:"risk"`
 }
 
 type UpdateWorkItemInput struct {
-	Title    *string   `json:"title,omitempty"`
-	Body     *string   `json:"body,omitempty"`
-	State    *State    `json:"state,omitempty"`
-	Priority *Priority `json:"priority,omitempty"`
-	Assignee *string   `json:"assignee,omitempty"`
-	Labels   *[]string `json:"labels,omitempty"`
+	Title     *string    `json:"title,omitempty"`
+	Body      *string    `json:"body,omitempty"`
+	State     *State     `json:"state,omitempty"`
+	Priority  *Priority  `json:"priority,omitempty"`
+	Assignee  *string    `json:"assignee,omitempty"`
+	Labels    *[]string  `json:"labels,omitempty"`
+	IssueType *IssueType `json:"issueType,omitempty"`
+}
+
+// OnCallInfo is the currently active on-call principal resolved from an
+// external on-call provider (FCB fcm-bridge or Doctor).
+type OnCallInfo struct {
+	Assignee string `json:"assignee"`
+	Source   string `json:"source,omitempty"`
 }
 
 type AddCommentInput struct {

@@ -1,6 +1,17 @@
 export type Kind = 'issue' | 'review'
 export type Priority = 'low' | 'medium' | 'high' | 'urgent'
-export type State = 'open' | 'closed' | 'approved' | 'rejected' | 'merged'
+export type IssueType = 'bug' | 'feature' | 'task' | 'chore'
+export type State =
+  | 'open'
+  | 'in_progress'
+  | 'in_review'
+  | 'blocked'
+  | 'closed'
+  | 'wont_fix'
+  | 'duplicate'
+  | 'approved'
+  | 'rejected'
+  | 'merged'
 export type ReviewKind = 'code' | 'deploy' | 'incident' | 'design'
 export type VoteDecision = 'approve' | 'reject' | 'request_changes'
 export type CheckStatus = 'pending' | 'passing' | 'failing' | 'neutral'
@@ -45,6 +56,7 @@ export interface WorkItem {
   projectId: string
   projectKey: string
   kind: Kind
+  issueType?: IssueType
   number: number
   ref: string
   title: string
@@ -116,6 +128,7 @@ export interface CreateWorkItemInput {
   priority?: Priority
   assignee?: string
   labels?: string[]
+  issueType?: IssueType
   reviewKind?: ReviewKind
   subjectRef?: string
   risk?: string
@@ -124,4 +137,19 @@ export interface CreateWorkItemInput {
 export interface Me {
   principal: string
   authMode: 'dev' | 'token' | 'oidc'
+}
+
+export interface OnCallStatus {
+  configured: boolean
+  assignee?: string
+  source?: string
+  error?: string
+}
+
+export interface OnCallSyncResult {
+  assignee: string
+  source?: string
+  considered: number
+  updated: number
+  updatedRefs?: string[]
 }

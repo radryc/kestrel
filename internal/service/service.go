@@ -25,6 +25,15 @@ var ErrValidation = errors.New("validation")
 // ErrConflict marks an operation that is illegal in the current state.
 var ErrConflict = errors.New("conflict")
 
+// ErrOnCallNotConfigured is returned when an on-call provider is not wired.
+var ErrOnCallNotConfigured = errors.New("on-call provider is not configured")
+
+// OnCallProvider resolves the current on-call principal from an external
+// on-call system (FCB fcm-bridge, Doctor, or a test double).
+type OnCallProvider interface {
+	CurrentOnCall(ctx context.Context) (domain.OnCallInfo, error)
+}
+
 var projectKeyRE = regexp.MustCompile(`^[a-z][a-z0-9-]{1,15}$`)
 
 // Service coordinates the store, timeline, and ledger.
@@ -34,6 +43,8 @@ type Service struct {
 	ledgerRequired bool
 	log            *slog.Logger
 	now            func() time.Time
+	oncall         OnCallProvider
+	oncallLabel    string
 }
 
 func New(st store.Store, led ledger.Ledger, ledgerRequired bool, log *slog.Logger) *Service {
@@ -43,7 +54,116 @@ func New(st store.Store, led ledger.Ledger, ledgerRequired bool, log *slog.Logge
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{store: st, ledger: led, ledgerRequired: ledgerRequired, log: log, now: time.Now}
+	return &Service{
+		store: st, ledger: led, ledgerRequired: ledgerRequired, log: log,
+		now: time.Now, oncallLabel: "oncall",
+	}
+}
+
+// ConfigureOnCall enables on-call auto-assignment. An empty label defaults to
+// "oncall"; the labels "oncall" and "on-call" are always recognized.
+func (s *Service) ConfigureOnCall(provider OnCallProvider, label string) {
+	s.oncall = provider
+	if trimmed := strings.ToLower(strings.TrimSpace(label)); trimmed != "" {
+		s.oncallLabel = trimmed
+	}
+}
+
+// OnCallConfigured reports whether an on-call provider is configured.
+func (s *Service) OnCallConfigured() bool { return s != nil && s.oncall != nil }
+
+// CurrentOnCall resolves the active on-call principal from the provider.
+func (s *Service) CurrentOnCall(ctx context.Context) (domain.OnCallInfo, error) {
+	if s.oncall == nil {
+		return domain.OnCallInfo{}, ErrOnCallNotConfigured
+	}
+	return s.oncall.CurrentOnCall(ctx)
+}
+
+// OnCallSyncResult summarizes a reconciliation pass over on-call issues.
+type OnCallSyncResult struct {
+	Assignee    string   `json:"assignee"`
+	Source      string   `json:"source,omitempty"`
+	Considered  int      `json:"considered"`
+	Updated     int      `json:"updated"`
+	UpdatedRefs []string `json:"updatedRefs,omitempty"`
+}
+
+// SyncOnCallAssignments reassigns active issues labelled for on-call duty to
+// the current on-caller. Closed/won't-fix/duplicate issues are left alone.
+func (s *Service) SyncOnCallAssignments(ctx context.Context, actor string) (OnCallSyncResult, error) {
+	if s.oncall == nil {
+		return OnCallSyncResult{}, ErrOnCallNotConfigured
+	}
+	info, err := s.oncall.CurrentOnCall(ctx)
+	if err != nil {
+		return OnCallSyncResult{}, err
+	}
+	assignee := strings.TrimSpace(info.Assignee)
+	if assignee == "" {
+		return OnCallSyncResult{}, invalid("on-call provider returned an empty assignee")
+	}
+	if strings.TrimSpace(actor) == "" {
+		actor = "system:oncall"
+	}
+	items, err := s.store.ListWorkItems(ctx, store.WorkItemFilter{
+		Kind:   domain.KindIssue,
+		States: domain.ActiveIssueStates(),
+		Limit:  500,
+	})
+	if err != nil {
+		return OnCallSyncResult{}, err
+	}
+	result := OnCallSyncResult{Assignee: assignee, Source: info.Source}
+	projects := map[string]domain.Project{}
+	for _, item := range items {
+		if !s.isOnCallIssue(item.Labels) {
+			continue
+		}
+		result.Considered++
+		if item.Assignee == assignee {
+			continue
+		}
+		previous := item.Assignee
+		item.Assignee = assignee
+		item.UpdatedAt = s.now().UTC()
+		if err := s.store.UpdateWorkItem(ctx, item); err != nil {
+			return result, err
+		}
+		if err := s.record(ctx, s.event(item.ID, "issue.auto_assigned", actor, map[string]any{
+			"assignee": assignee, "previous": previous, "source": info.Source,
+		})); err != nil {
+			return result, err
+		}
+		project, ok := projects[item.ProjectKey]
+		if !ok {
+			project, err = s.store.GetProject(ctx, item.ProjectKey)
+			if err != nil {
+				return result, err
+			}
+			projects[item.ProjectKey] = project
+		}
+		if err := s.mirror(ctx, project, item); err != nil {
+			return result, err
+		}
+		result.Updated++
+		result.UpdatedRefs = append(result.UpdatedRefs, item.Ref)
+	}
+	return result, nil
+}
+
+func (s *Service) isOnCallIssue(labels []string) bool {
+	label := strings.ToLower(strings.TrimSpace(s.oncallLabel))
+	if label == "" {
+		label = "oncall"
+	}
+	for _, raw := range labels {
+		l := strings.ToLower(strings.TrimSpace(raw))
+		if l == label || l == "oncall" || l == "on-call" {
+			return true
+		}
+	}
+	return false
 }
 
 // WorkItemDetail is the full record returned by the detail endpoint.
@@ -119,18 +239,35 @@ func (s *Service) CreateIssue(ctx context.Context, principal, projectKey string,
 	if !priority.Valid() {
 		return domain.WorkItem{}, invalid("priority %q is not valid", priority)
 	}
+	issueType := domain.IssueType(strings.ToLower(strings.TrimSpace(in.IssueType)))
+	if issueType == "" {
+		issueType = domain.IssueTypeTask
+	}
+	if !issueType.Valid() {
+		return domain.WorkItem{}, invalid("issueType must be one of bug, feature, task, chore")
+	}
+	labels := normalizeLabels(in.Labels)
+	assignee := strings.TrimSpace(in.Assignee)
+	if assignee == "" && s.oncall != nil && s.isOnCallIssue(labels) {
+		if info, err := s.CurrentOnCall(ctx); err != nil {
+			s.log.Warn("on-call auto-assign failed", "error", err)
+		} else if resolved := strings.TrimSpace(info.Assignee); resolved != "" {
+			assignee = resolved
+		}
+	}
 
 	now := s.now().UTC()
 	item := domain.WorkItem{
 		ID:         NewID("wi"),
 		ProjectID:  project.ID,
 		Kind:       domain.KindIssue,
+		IssueType:  string(issueType),
 		Title:      title,
 		Body:       strings.TrimSpace(in.Body),
 		State:      domain.StateOpen,
 		Priority:   priority,
-		Assignee:   strings.TrimSpace(in.Assignee),
-		Labels:     normalizeLabels(in.Labels),
+		Assignee:   assignee,
+		Labels:     labels,
 		CreatedBy:  principal,
 		CreatedAt:  now,
 		UpdatedAt:  now,
@@ -139,7 +276,9 @@ func (s *Service) CreateIssue(ctx context.Context, principal, projectKey string,
 	if err := s.store.CreateWorkItem(ctx, &item); err != nil {
 		return domain.WorkItem{}, err
 	}
-	if err := s.record(ctx, s.event(item.ID, "issue.created", principal, map[string]any{"ref": item.Ref})); err != nil {
+	if err := s.record(ctx, s.event(item.ID, "issue.created", principal, map[string]any{
+		"ref": item.Ref, "issueType": item.IssueType, "assignee": item.Assignee,
+	})); err != nil {
 		return domain.WorkItem{}, err
 	}
 	if err := s.mirror(ctx, project, item); err != nil {
@@ -273,11 +412,10 @@ func (s *Service) update(ctx context.Context, principal, idOrRef string, in doma
 	if in.State != nil {
 		state := *in.State
 		if kind == domain.KindIssue {
-			if state != domain.StateOpen && state != domain.StateClosed {
-				return domain.WorkItem{}, invalid("issue state must be open or closed")
+			if !state.ValidIssue() {
+				return domain.WorkItem{}, invalid("issue state must be one of open, in_progress, in_review, blocked, closed, wont_fix, duplicate")
 			}
-		} else if state != domain.StateOpen && state != domain.StateApproved &&
-			state != domain.StateRejected && state != domain.StateMerged {
+		} else if !state.ValidReview() {
 			return domain.WorkItem{}, invalid("review state is not valid")
 		}
 		item.State = state
@@ -297,6 +435,17 @@ func (s *Service) update(ctx context.Context, principal, idOrRef string, in doma
 	if in.Labels != nil {
 		item.Labels = normalizeLabels(*in.Labels)
 		changed["labels"] = item.Labels
+	}
+	if in.IssueType != nil {
+		if kind != domain.KindIssue {
+			return domain.WorkItem{}, invalid("issueType only applies to issues")
+		}
+		issueType := domain.IssueType(strings.ToLower(strings.TrimSpace(string(*in.IssueType))))
+		if !issueType.Valid() {
+			return domain.WorkItem{}, invalid("issueType must be one of bug, feature, task, chore")
+		}
+		item.IssueType = string(issueType)
+		changed["issueType"] = item.IssueType
 	}
 	if len(changed) == 0 {
 		return item, nil
