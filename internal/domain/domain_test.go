@@ -21,13 +21,53 @@ func TestValidators(t *testing.T) {
 		t.Error("unknown priority should be invalid")
 	}
 
-	for _, s := range []State{StateOpen, StateClosed, StateApproved, StateRejected, StateMerged} {
+	for _, s := range []State{
+		StateOpen, StateInProgress, StateInReview, StateBlocked, StateClosed,
+		StateWontFix, StateDuplicate, StateApproved, StateRejected, StateMerged,
+	} {
 		if !s.Valid() {
 			t.Errorf("state %q should be valid", s)
 		}
 	}
 	if State("sideways").Valid() {
 		t.Error("unknown state should be invalid")
+	}
+	for _, s := range []State{StateOpen, StateInProgress, StateInReview, StateBlocked, StateClosed, StateWontFix, StateDuplicate} {
+		if !s.ValidIssue() {
+			t.Errorf("issue state %q should be valid", s)
+		}
+	}
+	for _, s := range []State{StateApproved, StateRejected, StateMerged} {
+		if s.ValidIssue() {
+			t.Errorf("review state %q should not be an issue state", s)
+		}
+	}
+	for _, s := range []State{StateOpen, StateApproved, StateRejected, StateMerged} {
+		if !s.ValidReview() {
+			t.Errorf("review state %q should be valid", s)
+		}
+	}
+	if StateInProgress.ValidReview() || StateClosed.ValidReview() {
+		t.Error("issue states should not be review states")
+	}
+	for _, s := range []State{StateClosed, StateWontFix, StateDuplicate} {
+		if !s.IsDone() {
+			t.Errorf("state %q should be done", s)
+		}
+	}
+	if StateOpen.IsDone() || StateInProgress.IsDone() {
+		t.Error("active states should not be done")
+	}
+	if got := ActiveIssueStates(); len(got) != 4 {
+		t.Fatalf("active issue states = %v", got)
+	}
+	for _, typ := range []IssueType{IssueTypeBug, IssueTypeFeature, IssueTypeTask, IssueTypeChore} {
+		if !typ.Valid() {
+			t.Errorf("issue type %q should be valid", typ)
+		}
+	}
+	if IssueType("story").Valid() {
+		t.Error("unknown issue type should be invalid")
 	}
 
 	for _, r := range []ReviewKind{ReviewCode, ReviewDeploy, ReviewIncident, ReviewDesign} {

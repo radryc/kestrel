@@ -691,3 +691,164 @@ func TestNewDefaults(t *testing.T) {
 		t.Fatal("defaults not applied")
 	}
 }
+
+type fakeOnCall struct {
+	info  domain.OnCallInfo
+	err   error
+	calls int
+}
+
+func (f *fakeOnCall) CurrentOnCall(context.Context) (domain.OnCallInfo, error) {
+	f.calls++
+	return f.info, f.err
+}
+
+func TestIssueTypesWorkflowStatesAndOnCallAssignment(t *testing.T) {
+	svc := newService(t)
+	ctx := context.Background()
+	project, err := svc.CreateProject(ctx, "alice", domain.CreateProjectInput{Key: "kes", Name: "Kestrel"})
+	if err != nil {
+		t.Fatalf("project: %v", err)
+	}
+
+	// Issue type defaults and validation.
+	issue, err := svc.CreateIssue(ctx, "alice", project.Key, domain.CreateWorkItemInput{Title: "Default type"})
+	if err != nil || issue.IssueType != string(domain.IssueTypeTask) {
+		t.Fatalf("default issue type = %+v, %v", issue, err)
+	}
+	if _, err := svc.CreateIssue(ctx, "alice", project.Key, domain.CreateWorkItemInput{Title: "Bad", IssueType: "story"}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("bad issue type error = %v", err)
+	}
+	bug, err := svc.CreateIssue(ctx, "alice", project.Key, domain.CreateWorkItemInput{Title: "Bug", IssueType: "BUG"})
+	if err != nil || bug.IssueType != string(domain.IssueTypeBug) {
+		t.Fatalf("bug = %+v, %v", bug, err)
+	}
+
+	// Workflow states.
+	for _, state := range []domain.State{domain.StateInProgress, domain.StateInReview, domain.StateBlocked, domain.StateWontFix, domain.StateDuplicate, domain.StateClosed, domain.StateOpen} {
+		got, err := svc.UpdateIssue(ctx, "alice", bug.Ref, domain.UpdateWorkItemInput{State: &state})
+		if err != nil || got.State != state {
+			t.Fatalf("state %s = %+v, %v", state, got, err)
+		}
+	}
+	badState := domain.StateApproved
+	if _, err := svc.UpdateIssue(ctx, "alice", bug.Ref, domain.UpdateWorkItemInput{State: &badState}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("bad state error = %v", err)
+	}
+	feature := domain.IssueTypeFeature
+	got, err := svc.UpdateIssue(ctx, "alice", bug.Ref, domain.UpdateWorkItemInput{IssueType: &feature})
+	if err != nil || got.IssueType != string(domain.IssueTypeFeature) {
+		t.Fatalf("update issue type = %+v, %v", got, err)
+	}
+	badType := domain.IssueType("epic")
+	if _, err := svc.UpdateIssue(ctx, "alice", bug.Ref, domain.UpdateWorkItemInput{IssueType: &badType}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("bad issue type update = %v", err)
+	}
+	review, err := svc.CreateReview(ctx, "alice", project.Key, domain.CreateWorkItemInput{Title: "Review", ReviewKind: "code"})
+	if err != nil {
+		t.Fatalf("review: %v", err)
+	}
+	if _, err := svc.UpdateReview(ctx, "alice", review.Ref, domain.UpdateWorkItemInput{IssueType: &feature}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("issueType on review = %v", err)
+	}
+
+	// On-call not configured.
+	if svc.OnCallConfigured() {
+		t.Fatal("on-call should not be configured by default")
+	}
+	if _, err := svc.CurrentOnCall(ctx); !errors.Is(err, ErrOnCallNotConfigured) {
+		t.Fatalf("unconfigured current oncall = %v", err)
+	}
+	if _, err := svc.SyncOnCallAssignments(ctx, ""); !errors.Is(err, ErrOnCallNotConfigured) {
+		t.Fatalf("unconfigured sync = %v", err)
+	}
+
+	// Auto-assign on create and sync active oncall issues.
+	provider := &fakeOnCall{info: domain.OnCallInfo{Assignee: "carol", Source: "rotation"}}
+	svc.ConfigureOnCall(provider, "")
+	if !svc.OnCallConfigured() {
+		t.Fatal("on-call should be configured")
+	}
+	oncallIssue, err := svc.CreateIssue(ctx, "alice", project.Key, domain.CreateWorkItemInput{
+		Title: "On-call page", Labels: []string{"oncall"}, IssueType: "bug",
+	})
+	if err != nil || oncallIssue.Assignee != "carol" {
+		t.Fatalf("auto-assigned create = %+v, %v", oncallIssue, err)
+	}
+	// Explicit assignee wins over auto-assign.
+	manual, err := svc.CreateIssue(ctx, "alice", project.Key, domain.CreateWorkItemInput{
+		Title: "Manual", Labels: []string{"oncall"}, Assignee: "dave",
+	})
+	if err != nil || manual.Assignee != "dave" {
+		t.Fatalf("manual assignee = %+v, %v", manual, err)
+	}
+	// Provider failure does not block creation.
+	provider.err = errors.New("provider down")
+	unassigned, err := svc.CreateIssue(ctx, "alice", project.Key, domain.CreateWorkItemInput{
+		Title: "Provider down", Labels: []string{"on-call"},
+	})
+	if err != nil || unassigned.Assignee != "" {
+		t.Fatalf("provider failure create = %+v, %v", unassigned, err)
+	}
+	// Sync fails while provider errors, and rejects empty assignee.
+	if _, err := svc.SyncOnCallAssignments(ctx, "alice"); err == nil {
+		t.Fatal("sync with failing provider should fail")
+	}
+	provider.err = nil
+	provider.info = domain.OnCallInfo{}
+	if _, err := svc.SyncOnCallAssignments(ctx, "alice"); !errors.Is(err, ErrValidation) {
+		t.Fatalf("sync empty assignee = %v", err)
+	}
+
+	// Set up active + terminal issues for reconciliation.
+	provider.info = domain.OnCallInfo{Assignee: "erin", Source: "override"}
+	progress := domain.StateInProgress
+	closed := domain.StateWontFix
+	active, _ := svc.CreateIssue(ctx, "alice", project.Key, domain.CreateWorkItemInput{Title: "Active", Labels: []string{"on-call"}, Assignee: "old", IssueType: "task"})
+	_, _ = svc.UpdateIssue(ctx, "alice", active.Ref, domain.UpdateWorkItemInput{State: &progress})
+	terminal, _ := svc.CreateIssue(ctx, "alice", project.Key, domain.CreateWorkItemInput{Title: "Won't fix", Labels: []string{"oncall"}, Assignee: "old"})
+	_, _ = svc.UpdateIssue(ctx, "alice", terminal.Ref, domain.UpdateWorkItemInput{State: &closed})
+	other, _ := svc.CreateIssue(ctx, "alice", project.Key, domain.CreateWorkItemInput{Title: "Other", Labels: []string{"backend"}, Assignee: "old"})
+	_ = other
+
+	res, err := svc.SyncOnCallAssignments(ctx, "")
+	if err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if res.Assignee != "erin" || res.Source != "override" || res.Updated < 3 {
+		t.Fatalf("sync result = %+v", res)
+	}
+	gotActive, _ := svc.GetWorkItem(ctx, active.Ref)
+	if gotActive.Assignee != "erin" {
+		t.Fatalf("active assignee = %q", gotActive.Assignee)
+	}
+	gotTerminal, _ := svc.GetWorkItem(ctx, terminal.Ref)
+	if gotTerminal.Assignee != "old" {
+		t.Fatalf("terminal issue should not be reassigned: %q", gotTerminal.Assignee)
+	}
+	gotOther, _ := svc.GetWorkItem(ctx, other.Ref)
+	if gotOther.Assignee != "old" {
+		t.Fatalf("non-oncall issue changed: %q", gotOther.Assignee)
+	}
+	events, _ := svc.ListEvents(ctx, active.Ref)
+	foundAuto := false
+	for _, ev := range events {
+		if ev.Type == "issue.auto_assigned" && ev.Actor == "system:oncall" {
+			foundAuto = true
+		}
+	}
+	if !foundAuto {
+		t.Fatalf("expected issue.auto_assigned event, got %+v", events)
+	}
+	// Second pass is a no-op.
+	res, err = svc.SyncOnCallAssignments(ctx, "alice")
+	if err != nil || res.Updated != 0 {
+		t.Fatalf("idempotent sync = %+v, %v", res, err)
+	}
+	// Custom label matched.
+	svc.ConfigureOnCall(provider, "pager")
+	custom, err := svc.CreateIssue(ctx, "alice", project.Key, domain.CreateWorkItemInput{Title: "Custom", Labels: []string{"pager"}})
+	if err != nil || custom.Assignee != "erin" {
+		t.Fatalf("custom label create = %+v, %v", custom, err)
+	}
+}

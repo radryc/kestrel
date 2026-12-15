@@ -16,6 +16,7 @@ import (
 	"github.com/radryc/kestrel/internal/config"
 	"github.com/radryc/kestrel/internal/ledger"
 	ledgerfile "github.com/radryc/kestrel/internal/ledger/file"
+	"github.com/radryc/kestrel/internal/oncall"
 	"github.com/radryc/kestrel/internal/service"
 	"github.com/radryc/kestrel/internal/store/sqlite"
 	"github.com/radryc/kestrel/internal/web"
@@ -66,6 +67,21 @@ func run() error {
 	defer led.Close()
 
 	svc := service.New(st, led, cfg.LedgerRequired, logger)
+	syncCtx, cancelSync := context.WithCancel(context.Background())
+	defer cancelSync()
+	if cfg.OnCallURL != "" {
+		provider, err := oncall.New(cfg.OnCallURL, cfg.OnCallToken, nil)
+		if err != nil {
+			return err
+		}
+		svc.ConfigureOnCall(provider, cfg.OnCallLabel)
+		logger.Info("on-call auto-assignment enabled",
+			"url", provider.URL, "label", cfg.OnCallLabel,
+			"interval", cfg.OnCallSyncInterval.String())
+		if cfg.OnCallSyncInterval > 0 {
+			go runOnCallSync(syncCtx, svc, cfg.OnCallSyncInterval, logger)
+		}
+	}
 	authr, err := auth.New(context.Background(), cfg, logger)
 	if err != nil {
 		return err
@@ -99,9 +115,38 @@ func run() error {
 		logger.Info("shutting down", "signal", sig.String())
 	}
 
+	cancelSync()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(ctx)
+}
+
+func runOnCallSync(ctx context.Context, svc *service.Service, interval time.Duration, logger *slog.Logger) {
+	syncOnce := func() {
+		syncCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		res, err := svc.SyncOnCallAssignments(syncCtx, "system:oncall")
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Warn("on-call auto-assignment sync failed", "error", err)
+			}
+			return
+		}
+		if res.Updated > 0 {
+			logger.Info("on-call issues reassigned", "assignee", res.Assignee, "updated", res.Updated)
+		}
+	}
+	syncOnce()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			syncOnce()
+		}
+	}
 }
 
 func newLogger(level string) *slog.Logger {

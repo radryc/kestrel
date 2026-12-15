@@ -7,6 +7,8 @@ import type {
   Link,
   LinkKind,
   Me,
+  OnCallStatus,
+  OnCallSyncResult,
   Project,
   State,
   Vote,
@@ -107,6 +109,10 @@ export const api = {
     ) => request<Link>(`/${kind}/${ref}/links`, { method: 'POST', ...json(inp) }),
   },
   inbox: () => request<Inbox>('/inbox'),
+  oncall: {
+    status: () => request<OnCallStatus>('/oncall'),
+    sync: () => request<OnCallSyncResult>('/oncall/sync', { method: 'POST' }),
+  },
   events: (limit = 50) => request<unknown[]>(`/events?limit=${limit}`),
   votes: (ref: string) => request<Vote[]>(`/reviews/${ref}/votes`),
 }

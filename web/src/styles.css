@@ -2619,3 +2619,113 @@ select {
     overflow-x: auto;
   }
 }
+
+/* issue types, workflow states, and on-call status */
+
+.type-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.type-bug {
+  color: var(--bad);
+}
+.type-feature {
+  color: var(--purple);
+}
+.type-task {
+  color: var(--accent);
+}
+.type-chore {
+  color: var(--muted);
+}
+
+.state-icon.state-in_progress {
+  color: var(--accent-strong);
+}
+.state-icon.state-in_review {
+  color: var(--purple);
+}
+.state-icon.state-blocked {
+  color: var(--warn);
+}
+.state-icon.state-wont_fix {
+  color: #b08a8a;
+}
+.state-icon.state-duplicate {
+  color: var(--muted);
+}
+
+.prop-hint {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--faint);
+}
+
+.oncall-card {
+  padding: 8px 9px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--input);
+  margin-bottom: 4px;
+}
+
+.oncall-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+  margin-bottom: 6px;
+}
+
+.oncall-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 3px rgba(62, 207, 142, 0.14);
+}
+
+.oncall-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.oncall-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.oncall-info strong {
+  font-size: 12px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oncall-info span {
+  font-size: 10.5px;
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oncall-row .link-btn {
+  flex: 0 0 auto;
+}
+
+.oncall-row .link-btn:disabled {
+  opacity: 0.5;
+}

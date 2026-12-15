@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { api } from './api'
-import type { Priority, Project, ReviewKind, WorkItem } from './types'
-import { Modal } from './components'
+import type { IssueType, Priority, Project, ReviewKind, WorkItem } from './types'
+import { Modal, issueTypes, issueTypeLabel } from './components'
 import { PlusIcon } from './icons'
 
 const priorities: Priority[] = ['low', 'medium', 'high', 'urgent']
@@ -134,6 +134,7 @@ export function CreateItemModal({
   const [priority, setPriority] = useState<Priority>('medium')
   const [assignee, setAssignee] = useState('')
   const [labels, setLabels] = useState('')
+  const [issueType, setIssueType] = useState<IssueType>('task')
   const [reviewKind, setReviewKind] = useState<ReviewKind>('code')
   const [subjectRef, setSubjectRef] = useState('')
   const [risk, setRisk] = useState('medium')
@@ -155,6 +156,7 @@ export function CreateItemModal({
               priority,
               assignee: assignee.trim(),
               labels: labelList,
+              issueType,
             })
           : await api.reviews.create(projectKey, {
               title: title.trim(),
@@ -253,23 +255,51 @@ export function CreateItemModal({
           />
         </label>
 
+        {kind === 'issue' && (
+          <div className="field-grid">
+            <label>
+              Type
+              <select value={issueType} onChange={(e) => setIssueType(e.target.value as IssueType)}>
+                {issueTypes.map((t) => (
+                  <option key={t} value={t}>
+                    {issueTypeLabel(t)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Priority
+              <select value={priority} onChange={(e) => setPriority(e.target.value as Priority)}>
+                {priorities.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+
         <div className="field-grid">
-          <label>
-            Priority
-            <select value={priority} onChange={(e) => setPriority(e.target.value as Priority)}>
-              {priorities.map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
-          </label>
+          {kind === 'review' && (
+            <label>
+              Priority
+              <select value={priority} onChange={(e) => setPriority(e.target.value as Priority)}>
+                {priorities.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label>
             Assignee
             <input
               value={assignee}
               onChange={(e) => setAssignee(e.target.value)}
               placeholder="alice"
+              list="kestrel-assignees"
             />
           </label>
         </div>
@@ -281,6 +311,11 @@ export function CreateItemModal({
             onChange={(e) => setLabels(e.target.value)}
             placeholder="bug, payments, urgent (comma separated)"
           />
+          {kind === 'issue' && (
+            <span className="field-hint">
+              Add <code>oncall</code> to auto-assign and keep this issue synced to the current on-call engineer.
+            </span>
+          )}
         </label>
 
         <div className="form-actions">

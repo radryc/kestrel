@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS work_items (
     id          TEXT PRIMARY KEY,
     project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     kind        TEXT NOT NULL CHECK (kind IN ('issue', 'review')),
+    issue_type  TEXT NOT NULL DEFAULT 'task',
     number      INTEGER NOT NULL,
     title       TEXT NOT NULL,
     body        TEXT NOT NULL DEFAULT '',

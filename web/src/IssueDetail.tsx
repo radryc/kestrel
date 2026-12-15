@@ -1,28 +1,35 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from './api'
-import type { Detail, Priority } from './types'
+import type { Detail, IssueType, Priority, State } from './types'
 import {
   Avatar,
+  IssueTypeBadge,
   KindIcon,
   LabelPills,
   PriorityBadge,
   Spinner,
   StateBadge,
   fmtDate,
+  issueTypeLabel,
+  issueTypes,
   kindLabel,
+  stateLabel,
 } from './components'
-import { CheckCircleIcon, CircleDotIcon, XIcon } from './icons'
+import { XIcon } from './icons'
 import Activity from './Activity'
 import Evidence from './Evidence'
 
 const priorities: Priority[] = ['low', 'medium', 'high', 'urgent']
+const issueStates: State[] = ['open', 'in_progress', 'in_review', 'blocked', 'closed', 'wont_fix', 'duplicate']
 
 export default function IssueDetail({
   ref_,
+  refresh = 0,
   onChanged,
   onError,
 }: {
   ref_: string
+  refresh?: number
   onChanged: () => void
   onError: (message: string) => void
 }) {
@@ -41,7 +48,7 @@ export default function IssueDetail({
 
   useEffect(() => {
     void load()
-  }, [load])
+  }, [load, refresh])
 
   useEffect(() => {
     if (detail) setAssigneeDraft(detail.item.assignee || '')
@@ -61,10 +68,6 @@ export default function IssueDetail({
     } finally {
       setBusy(false)
     }
-  }
-
-  const toggleState = async () => {
-    await patch({ state: item.state === 'open' ? 'closed' : 'open' })
   }
 
   const addLabel = async () => {
@@ -92,6 +95,7 @@ export default function IssueDetail({
         </div>
         <h1>{item.title}</h1>
         <div className="row wrap">
+          <IssueTypeBadge type={item.issueType} />
           <StateBadge state={item.state} />
           <PriorityBadge priority={item.priority} />
           <LabelPills labels={item.labels} max={12} />
@@ -138,24 +142,33 @@ export default function IssueDetail({
             <div className="prop-list">
               <div className="prop-row">
                 <span className="prop-label">State</span>
-                <div className="prop-control">
-                  <button
-                    className="btn btn-secondary btn-sm prop-button"
-                    disabled={busy}
-                    onClick={() => void toggleState()}
-                    type="button"
-                  >
-                    {item.state === 'open' ? (
-                      <>
-                        <CheckCircleIcon size={13} /> Close issue
-                      </>
-                    ) : (
-                      <>
-                        <CircleDotIcon size={13} /> Reopen issue
-                      </>
-                    )}
-                  </button>
-                </div>
+                <select
+                  value={item.state}
+                  disabled={busy}
+                  onChange={(e) => void patch({ state: e.target.value })}
+                  aria-label="State"
+                >
+                  {issueStates.map((state) => (
+                    <option key={state} value={state}>
+                      {stateLabel(state)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="prop-row">
+                <span className="prop-label">Type</span>
+                <select
+                  value={item.issueType || 'task'}
+                  disabled={busy}
+                  onChange={(e) => void patch({ issueType: e.target.value as IssueType })}
+                  aria-label="Issue type"
+                >
+                  {issueTypes.map((type) => (
+                    <option key={type} value={type}>
+                      {issueTypeLabel(type)}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div className="prop-row">
                 <span className="prop-label">Priority</span>
@@ -179,6 +192,7 @@ export default function IssueDetail({
                   disabled={busy}
                   placeholder="Unassigned"
                   aria-label="Assignee"
+                  list="kestrel-assignees"
                   onChange={(e) => setAssigneeDraft(e.target.value)}
                   onBlur={() => {
                     if (assigneeDraft.trim() !== (item.assignee || '')) {
@@ -225,6 +239,9 @@ export default function IssueDetail({
                   />
                 </div>
               </div>
+              <p className="prop-hint">
+                Issues labelled <code>oncall</code> are auto-reassigned to the current on-call engineer.
+              </p>
             </div>
           </section>
 
