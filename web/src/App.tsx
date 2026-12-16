@@ -492,7 +492,7 @@ function Sidebar({
         >
           <ListIcon size={16} />
           <span>Track</span>
-          <span className="nav-count">{issueCount}</span>
+          {issueCount > 0 && <span className="nav-count">{issueCount}</span>}
         </button>
         <button
           className={`nav-item ${view === 'reviews' ? 'active' : ''}`}
@@ -501,7 +501,7 @@ function Sidebar({
         >
           <ReviewIcon size={16} />
           <span>Review</span>
-          <span className="nav-count">{reviewCount}</span>
+          {reviewCount > 0 && <span className="nav-count">{reviewCount}</span>}
         </button>
       </nav>
 
