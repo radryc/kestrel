@@ -57,6 +57,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/projects", s.listProjects)
 	s.mux.HandleFunc("POST /api/v1/projects", s.createProject)
 	s.mux.HandleFunc("GET /api/v1/projects/{key}", s.getProject)
+	s.mux.HandleFunc("GET /api/v1/projects/{key}/members", s.listMembers)
+	s.mux.HandleFunc("POST /api/v1/projects/{key}/members", s.addMember)
+	s.mux.HandleFunc("DELETE /api/v1/projects/{key}/members/{principal}", s.removeMember)
 
 	s.mux.HandleFunc("GET /api/v1/projects/{key}/issues", s.listItems(kindIssue))
 	s.mux.HandleFunc("POST /api/v1/projects/{key}/issues", s.createItem(kindIssue))
@@ -169,6 +172,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusNotFound, "not_found", "not found")
 	case errors.Is(err, service.ErrValidation):
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+	case errors.Is(err, service.ErrForbidden):
+		writeError(w, http.StatusForbidden, "forbidden", "forbidden")
 	case errors.Is(err, service.ErrConflict), errors.Is(err, store.ErrConflict):
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 	default:

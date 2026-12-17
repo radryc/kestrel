@@ -403,10 +403,6 @@ export default function ReviewDetail({
             </div>
             <div className="readiness-list">
               <div className="readiness-row">
-                <span>Status</span>
-                <StateBadge state={item.state} />
-              </div>
-              <div className="readiness-row">
                 <span>Checks</span>
                 <ChecksSummary checks={checks} />
               </div>
@@ -415,8 +411,8 @@ export default function ReviewDetail({
                 <VotesSummary votes={votes} />
               </div>
               <div className="readiness-row">
-                <span>Risk</span>
-                {item.risk ? <RiskBadge risk={item.risk} /> : <span className="faint">Not set</span>}
+                <span>Decision</span>
+                <span>{item.decision ? item.decision.replace(/_/g, ' ') : 'Pending'}</span>
               </div>
             </div>
           </section>

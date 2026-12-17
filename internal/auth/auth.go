@@ -15,10 +15,12 @@ import (
 
 type ctxKey struct{}
 
-// Principal is the authenticated identity used for attribution and inbox
-// queries.
+// Principal is the authenticated identity used for attribution, inbox queries
+// and authorization. Admin is set for machine/service credentials or configured
+// admin principals.
 type Principal struct {
-	ID string
+	ID    string
+	Admin bool
 }
 
 // From returns the principal stored by Middleware.
@@ -45,13 +47,14 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (Authenticato
 	if log == nil {
 		log = slog.Default()
 	}
+	admins := adminSet(cfg.AdminPrincipals)
 	var (
 		authenticator Authenticator
 		err           error
 	)
 	switch cfg.AuthMode {
 	case "dev":
-		authenticator = devAuth{}
+		authenticator = devAuth{admins: admins}
 	case "token":
 		authenticator = &tokenAuth{token: cfg.Token}
 	case "oidc":
@@ -68,11 +71,29 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (Authenticato
 	return authenticator, nil
 }
 
+func adminSet(principals []string) map[string]struct{} {
+	out := make(map[string]struct{}, len(principals))
+	for _, p := range principals {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p != "" {
+			out[p] = struct{}{}
+		}
+	}
+	return out
+}
+
+func isAdmin(set map[string]struct{}, id string) bool {
+	_, ok := set[strings.ToLower(strings.TrimSpace(id))]
+	return ok
+}
+
 // --- dev ---
 
-type devAuth struct{}
+type devAuth struct {
+	admins map[string]struct{}
+}
 
-func (devAuth) Middleware(next http.Handler) http.Handler {
+func (a devAuth) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if bypassPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
@@ -82,7 +103,9 @@ func (devAuth) Middleware(next http.Handler) http.Handler {
 		if id == "" {
 			id = "dev"
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, Principal{ID: id})))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, Principal{
+			ID: id, Admin: isAdmin(a.admins, id),
+		})))
 	})
 }
 
@@ -120,7 +143,7 @@ func (a *tokenAuth) Middleware(next http.Handler) http.Handler {
 		if id == "" {
 			id = "api"
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, Principal{ID: id})))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, Principal{ID: id, Admin: true})))
 	})
 }
 
@@ -161,7 +184,7 @@ func (a *apiTokenAuth) Middleware(next http.Handler) http.Handler {
 			if id == "" {
 				id = "api"
 			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, Principal{ID: id})))
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, Principal{ID: id, Admin: true})))
 			return
 		}
 		inner.ServeHTTP(w, r)

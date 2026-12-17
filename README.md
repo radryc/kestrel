@@ -105,6 +105,8 @@ the Strata policy. GitHub Actions runs the same gate on every push and PR.
 | `KESTREL_API_TOKEN` | empty | Optional machine token accepted as `Authorization: Bearer` in any auth mode (e.g. Doctor Sentinel) |
 | `KESTREL_PUBLIC_URL` | empty | External URL for links/webhooks |
 | `KESTREL_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `STRATA_TLS_MODE` | `off` | `off`, `optional`, `required` (`internal/tlsconfig` shared Strata TLS contract) |
+| `STRATA_TLS_PQC` | `preferred` | `off`, `preferred`, `required` — enforces TLS 1.3 with hybrid ML-KEM (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) on the HTTP listener and on-call client |
 
 ### Doctor Sentinel integration
 

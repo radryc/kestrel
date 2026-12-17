@@ -448,6 +448,9 @@ function Sidebar({
   syncNote: string
   onSyncOncall: () => void
 }) {
+  const oncallSame =
+    !!oncall?.configured && !!oncall.assignee && oncall.assignee === principalId && !oncall.error
+
   return (
     <aside className={`sidebar ${open ? 'open' : ''}`}>
       <div className="sidebar-brand">
@@ -492,7 +495,7 @@ function Sidebar({
         >
           <ListIcon size={16} />
           <span>Track</span>
-          <span className="nav-count">{issueCount}</span>
+          {issueCount > 0 && <span className="nav-count">{issueCount}</span>}
         </button>
         <button
           className={`nav-item ${view === 'reviews' ? 'active' : ''}`}
@@ -501,7 +504,7 @@ function Sidebar({
         >
           <ReviewIcon size={16} />
           <span>Review</span>
-          <span className="nav-count">{reviewCount}</span>
+          {reviewCount > 0 && <span className="nav-count">{reviewCount}</span>}
         </button>
       </nav>
 
@@ -526,7 +529,7 @@ function Sidebar({
       </button>
 
       <div className="sidebar-footer">
-        {oncall?.configured && (
+        {oncall?.configured && !oncallSame && (
           <div className="oncall-card">
             <div className="oncall-head">
               <span className="oncall-dot" aria-hidden />
@@ -553,7 +556,20 @@ function Sidebar({
           <div className="principal-switch">
             <Avatar name={principalId} size="md" />
             <div className="principal-fields">
-              <label htmlFor="principal-input">Acting as</label>
+              <div className="principal-head">
+                <label htmlFor="principal-input">Acting as</label>
+                {oncallSame && (
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={onSyncOncall}
+                    disabled={oncallSyncing}
+                    title="Reassign active oncall-labelled issues to the current on-call engineer"
+                  >
+                    {oncallSyncing ? 'Syncing…' : 'Sync'}
+                  </button>
+                )}
+              </div>
               <input
                 id="principal-input"
                 key={principalId}
@@ -902,6 +918,7 @@ function TrackView({
         </select>
       </div>
 
+      <div className="track-layout">
       <section className="panel panel-flush">
         {loading ? (
           <Spinner />
@@ -950,6 +967,32 @@ function TrackView({
           </>
         )}
       </section>
+      <aside className="panel track-side">
+        <div className="panel-head"><h2>Issue overview</h2></div>
+        <div className="track-side-body">
+          <div className="track-stat-grid">
+            <div><span>Open</span><strong>{items.filter((i) => i.state === 'open').length}</strong></div>
+            <div><span>In progress</span><strong>{items.filter((i) => i.state === 'in_progress').length}</strong></div>
+            <div><span>Blocked</span><strong>{items.filter((i) => i.state === 'blocked').length}</strong></div>
+            <div><span>Urgent</span><strong>{items.filter((i) => i.priority === 'urgent').length}</strong></div>
+          </div>
+          <h3>Recently updated</h3>
+          <ul className="track-recent">
+            {[...items]
+              .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+              .slice(0, 5)
+              .map((item) => (
+                <li key={item.id}>
+                  <button type="button" className="link-btn" onClick={() => onOpen(item)}>
+                    {item.ref} · {item.title}
+                  </button>
+                </li>
+              ))}
+            {items.length === 0 && <li className="faint">No issues yet.</li>}
+          </ul>
+        </div>
+      </aside>
+      </div>
     </div>
   )
 }

@@ -120,7 +120,7 @@ func (f *fakeProvider) auth(t *testing.T) *oidcAuth {
 	return a
 }
 
-func (f *fakeProvider) login(t *testing.T, a *oidcAuth) (state, nonce string) {
+func (f *fakeProvider) login(t *testing.T, a *oidcAuth) (state, nonce string, cookie *http.Cookie) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	a.Login(rec, httptest.NewRequest(http.MethodGet, "/auth/login?return_to=%2F", nil))
@@ -128,17 +128,39 @@ func (f *fakeProvider) login(t *testing.T, a *oidcAuth) (state, nonce string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == oidcStateCookie {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatal("login did not set state binding cookie")
+	}
 	f.nonce = loc.Query().Get("nonce")
-	return loc.Query().Get("state"), f.nonce
+	return loc.Query().Get("state"), f.nonce, cookie
+}
+
+func callbackRequest(state, code string, cookies ...*http.Cookie) *http.Request {
+	target := "/auth/callback?state=" + url.QueryEscape(state)
+	if code != "" {
+		target += "&code=" + url.QueryEscape(code)
+	}
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	for _, cookie := range cookies {
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+	}
+	return req
 }
 
 func TestOIDCLogoutAndBearer(t *testing.T) {
 	fp := newFakeProvider(t)
 	a := fp.auth(t)
-	state, _ := fp.login(t, a)
+	state, _, stateCookie := fp.login(t, a)
 
 	rec := httptest.NewRecorder()
-	a.Callback(rec, httptest.NewRequest(http.MethodGet, "/auth/callback?code=good&state="+url.QueryEscape(state), nil))
+	a.Callback(rec, callbackRequest(state, "good", stateCookie))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("callback = %d: %s", rec.Code, rec.Body)
 	}
@@ -216,64 +238,126 @@ func TestOIDCCallbackErrorPaths(t *testing.T) {
 		t.Fatalf("bad state = %d", rec.Code)
 	}
 
-	state, _ := fp.login(t, a)
+	state, _, stateCookie := fp.login(t, a)
 	rec = httptest.NewRecorder()
-	a.Callback(rec, httptest.NewRequest(http.MethodGet, "/auth/callback?state="+url.QueryEscape(state), nil))
+	a.Callback(rec, callbackRequest(state, "", stateCookie))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing code = %d", rec.Code)
 	}
 
 	// Exchange failure.
-	state, _ = fp.login(t, a)
+	state, _, stateCookie = fp.login(t, a)
 	fp.tokenReply = func() (map[string]any, int) { return map[string]any{"error": "boom"}, http.StatusBadGateway }
 	rec = httptest.NewRecorder()
-	a.Callback(rec, httptest.NewRequest(http.MethodGet, "/auth/callback?code=bad&state="+url.QueryEscape(state), nil))
+	a.Callback(rec, callbackRequest(state, "bad", stateCookie))
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("exchange failure = %d", rec.Code)
 	}
 
 	// Missing id_token.
-	state, _ = fp.login(t, a)
+	state, _, stateCookie = fp.login(t, a)
 	fp.tokenReply = func() (map[string]any, int) { return map[string]any{"access_token": "x"}, http.StatusOK }
 	rec = httptest.NewRecorder()
-	a.Callback(rec, httptest.NewRequest(http.MethodGet, "/auth/callback?code=x&state="+url.QueryEscape(state), nil))
+	a.Callback(rec, callbackRequest(state, "x", stateCookie))
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("missing id token = %d", rec.Code)
 	}
 
 	// Invalid id_token.
-	state, _ = fp.login(t, a)
+	state, _, stateCookie = fp.login(t, a)
 	fp.tokenReply = func() (map[string]any, int) {
 		return map[string]any{"access_token": "x", "token_type": "Bearer", "id_token": "garbage"}, http.StatusOK
 	}
 	rec = httptest.NewRecorder()
-	a.Callback(rec, httptest.NewRequest(http.MethodGet, "/auth/callback?code=x&state="+url.QueryEscape(state), nil))
+	a.Callback(rec, callbackRequest(state, "x", stateCookie))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("bad id token = %d", rec.Code)
 	}
 
 	// Nonce mismatch.
-	state, _ = fp.login(t, a)
+	state, _, stateCookie = fp.login(t, a)
 	fp.tokenReply = func() (map[string]any, int) {
 		return map[string]any{"access_token": "x", "token_type": "Bearer", "id_token": fp.sign(map[string]any{"nonce": "wrong"})}, http.StatusOK
 	}
 	rec = httptest.NewRecorder()
-	a.Callback(rec, httptest.NewRequest(http.MethodGet, "/auth/callback?code=x&state="+url.QueryEscape(state), nil))
+	a.Callback(rec, callbackRequest(state, "x", stateCookie))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("nonce mismatch = %d", rec.Code)
 	}
 
 	// Identity not allowed.
-	state, _ = fp.login(t, a)
+	state, _, stateCookie = fp.login(t, a)
 	a.allowed = map[string]struct{}{"other@example.com": {}}
 	fp.tokenReply = func() (map[string]any, int) {
 		return map[string]any{"access_token": "x", "token_type": "Bearer", "id_token": fp.sign(map[string]any{})}, http.StatusOK
 	}
 	rec = httptest.NewRecorder()
-	a.Callback(rec, httptest.NewRequest(http.MethodGet, "/auth/callback?code=x&state="+url.QueryEscape(state), nil))
+	a.Callback(rec, callbackRequest(state, "x", stateCookie))
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("not allowed = %d", rec.Code)
 	}
+}
+
+func TestOIDCCallbackRequiresStateBindingCookie(t *testing.T) {
+	fp := newFakeProvider(t)
+	a := fp.auth(t)
+	state, _, stateCookie := fp.login(t, a)
+	if stateCookie.Path != "/auth" || !stateCookie.HttpOnly || stateCookie.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("state cookie attributes = %+v", stateCookie)
+	}
+	if stateCookie.MaxAge <= 0 || stateCookie.MaxAge > 600 {
+		t.Fatalf("state cookie max age = %d", stateCookie.MaxAge)
+	}
+
+	// A callback without the browser binding cookie is rejected.
+	rec := httptest.NewRecorder()
+	a.Callback(rec, callbackRequest(state, "good"))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing binding cookie = %d: %s", rec.Code, rec.Body)
+	}
+	if hasCookie(rec.Result().Cookies(), sessionCookie) {
+		t.Fatal("session cookie set without binding cookie")
+	}
+
+	// A callback with a different binding cookie is rejected.
+	wrong := &http.Cookie{Name: oidcStateCookie, Value: "wrong"}
+	rec = httptest.NewRecorder()
+	a.Callback(rec, callbackRequest(state, "good", wrong))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("wrong binding cookie = %d: %s", rec.Code, rec.Body)
+	}
+	if hasCookie(rec.Result().Cookies(), sessionCookie) {
+		t.Fatal("session cookie set with wrong binding cookie")
+	}
+
+	// The matching binding cookie succeeds and the binding cookie is cleared.
+	rec = httptest.NewRecorder()
+	a.Callback(rec, callbackRequest(state, "good", stateCookie))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("matching binding cookie = %d: %s", rec.Code, rec.Body)
+	}
+	cookies := rec.Result().Cookies()
+	if !hasCookie(cookies, sessionCookie) {
+		t.Fatal("matching binding cookie did not establish session")
+	}
+	var cleared *http.Cookie
+	for _, c := range cookies {
+		if c.Name == oidcStateCookie {
+			cleared = c
+		}
+	}
+	if cleared == nil || cleared.MaxAge >= 0 || cleared.Path != "/auth" {
+		t.Fatalf("state cookie not cleared: %+v", cleared)
+	}
+}
+
+func hasCookie(cookies []*http.Cookie, name string) bool {
+	for _, c := range cookies {
+		if c.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func TestOIDCProviderConstructionAndHelpers(t *testing.T) {
@@ -316,7 +400,29 @@ func TestOIDCProviderConstructionAndHelpers(t *testing.T) {
 	if got := principalFromClaims(oidcClaims{}); got != "" {
 		t.Fatalf("empty principal = %q", got)
 	}
-	for raw, want := range map[string]string{"": "/", "//evil": "/", "https://evil": "/", "/ok?x=1": "/ok?x=1"} {
+	for raw, want := range map[string]string{
+		"":                         "/",
+		"/":                        "/",
+		"/board?x=1":               "/board?x=1",
+		"/board?x=1#section":       "/board?x=1#section",
+		"//evil.example":           "/",
+		"///evil.example":          "/",
+		`/\evil.example/pwn`:       "/",
+		`\\evil.example`:           "/",
+		"https://evil.example":     "/",
+		"http://evil.example/pwn":  "/",
+		"javascript:alert(1)":      "/",
+		`/%5cevil.example/pwn`:     "/",
+		`/%5Cevil.example/pwn`:     "/",
+		`/%2f%2fevil.example/pwn`:  "/",
+		`/%2Fevil.example/pwn`:     "/",
+		`/%5c%5cevil.example/pwn`:  "/",
+		"%2F%5Cevil.example%2Fpwn": "/",
+		"/%0d%0aLocation:%20https://evil.example": "/",
+		"/board%0a":                        "/",
+		"/board\n":                         "/",
+		"/board\r\nLocation: https://evil": "/",
+	} {
 		if got := sanitizeReturnTo(raw); got != want {
 			t.Errorf("sanitizeReturnTo(%q) = %q, want %q", raw, got, want)
 		}

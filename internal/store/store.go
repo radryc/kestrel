@@ -21,6 +21,9 @@ type WorkItemFilter struct {
 	ReviewKind domain.ReviewKind
 	Assignee   string
 	Limit      int
+	// VisibleTo, when non-empty, restricts results to work items in projects
+	// owned by or shared with that principal.
+	VisibleTo string
 }
 
 // Store is the live source of truth. SQLite implements it today; Postgres is a
@@ -31,6 +34,12 @@ type Store interface {
 	CreateProject(ctx context.Context, p domain.Project) error
 	GetProject(ctx context.Context, key string) (domain.Project, error)
 	ListProjects(ctx context.Context) ([]domain.Project, error)
+	ListProjectsFor(ctx context.Context, principal string, admin bool) ([]domain.Project, error)
+
+	GetProjectMember(ctx context.Context, projectID, principal string) (domain.ProjectMember, error)
+	ListProjectMembers(ctx context.Context, projectID string) ([]domain.ProjectMember, error)
+	AddProjectMember(ctx context.Context, m domain.ProjectMember) error
+	RemoveProjectMember(ctx context.Context, projectID, principal string) error
 
 	// CreateWorkItem allocates the next per-project/per-kind number, fills in
 	// Number and Ref, and inserts the item.
@@ -49,6 +58,7 @@ type Store interface {
 	AddEvent(ctx context.Context, e domain.Event) error
 	ListEvents(ctx context.Context, workItemID string, limit int) ([]domain.Event, error)
 	RecentEvents(ctx context.Context, limit int) ([]domain.Event, error)
+	RecentEventsFor(ctx context.Context, principal string, admin bool, limit int) ([]domain.Event, error)
 
 	UpsertVote(ctx context.Context, v domain.Vote) error
 	ListVotes(ctx context.Context, reviewID string) ([]domain.Vote, error)
@@ -57,4 +67,5 @@ type Store interface {
 	ListChecks(ctx context.Context, reviewID string) ([]domain.Check, error)
 
 	Inbox(ctx context.Context, principal string) (domain.Inbox, error)
+	InboxFor(ctx context.Context, principal string, admin bool) (domain.Inbox, error)
 }

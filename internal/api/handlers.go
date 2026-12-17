@@ -48,7 +48,7 @@ func (s *Server) meta(w http.ResponseWriter, _ *http.Request) {
 // --- projects ---
 
 func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
-	projects, err := s.svc.ListProjects(r.Context())
+	projects, err := s.svc.ListProjectsFor(r.Context(), principal(r), s.isAdmin(r))
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -76,20 +76,85 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if err := s.authorizeProject(r, p, false); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
+	members, err := s.svc.ListProjectMembers(r.Context(), r.PathValue("key"), principal(r), s.isAdmin(r))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, members)
+}
+
+func (s *Server) addMember(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	project, err := s.svc.GetProject(r.Context(), key)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.authorizeProjectOwner(r, project); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var in domain.AddProjectMemberInput
+	if err := readJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	m, err := s.svc.AddProjectMember(r.Context(), key, principal(r), in.Principal, in.Role, s.isAdmin(r))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, m)
+}
+
+func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	project, err := s.svc.GetProject(r.Context(), key)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.authorizeProjectOwner(r, project); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.svc.RemoveProjectMember(r.Context(), key, principal(r), r.PathValue("principal"), s.isAdmin(r)); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // --- work item lists and creation ---
 
 func (s *Server) listItems(kind domain.Kind) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		projectKey := strings.ToLower(strings.TrimSpace(r.PathValue("key")))
+		project, err := s.svc.GetProject(r.Context(), projectKey)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if err := s.authorizeProject(r, project, false); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 		states, err := parseStates(r)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
 		filter := store.WorkItemFilter{
-			ProjectKey: strings.ToLower(strings.TrimSpace(r.PathValue("key"))),
+			ProjectKey: projectKey,
 			States:     states,
 			Assignee:   strings.TrimSpace(r.URL.Query().Get("assignee")),
 			Limit:      parseLimit(r, 100),
@@ -119,16 +184,22 @@ func (s *Server) listItems(kind domain.Kind) http.HandlerFunc {
 
 func (s *Server) createItem(kind domain.Kind) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		projectKey := r.PathValue("key")
+		project, err := s.svc.GetProject(r.Context(), projectKey)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if err := s.authorizeProject(r, project, true); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 		var in domain.CreateWorkItemInput
 		if err := readJSON(w, r, &in); err != nil {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
-		projectKey := r.PathValue("key")
-		var (
-			item domain.WorkItem
-			err  error
-		)
+		var item domain.WorkItem
 		if kind == kindIssue {
 			item, err = s.svc.CreateIssue(r.Context(), principal(r), projectKey, in)
 		} else {
@@ -146,13 +217,12 @@ func (s *Server) createItem(kind domain.Kind) http.HandlerFunc {
 
 func (s *Server) detail(kind domain.Kind) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := s.authorizeItem(w, r, r.PathValue("id"), kind, false); !ok {
+			return
+		}
 		d, err := s.svc.Detail(r.Context(), r.PathValue("id"))
 		if err != nil {
 			s.fail(w, r, err)
-			return
-		}
-		if d.Item.Kind != kind {
-			writeError(w, http.StatusNotFound, "not_found", "work item not found")
 			return
 		}
 		writeJSON(w, http.StatusOK, d)
@@ -161,6 +231,9 @@ func (s *Server) detail(kind domain.Kind) http.HandlerFunc {
 
 func (s *Server) patch(kind domain.Kind) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := s.authorizeItem(w, r, r.PathValue("id"), "", true); !ok {
+			return
+		}
 		var in domain.UpdateWorkItemInput
 		if err := readJSON(w, r, &in); err != nil {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -264,7 +337,7 @@ func (s *Server) listItemEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recentEvents(w http.ResponseWriter, r *http.Request) {
-	events, err := s.svc.RecentEvents(r.Context(), parseLimit(r, 50))
+	events, err := s.svc.RecentEventsFor(r.Context(), principal(r), s.isAdmin(r), parseLimit(r, 50))
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -275,6 +348,9 @@ func (s *Server) recentEvents(w http.ResponseWriter, r *http.Request) {
 // --- reviews ---
 
 func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authorizeItem(w, r, r.PathValue("id"), "", true); !ok {
+		return
+	}
 	var in domain.DecisionInput
 	if err := readJSON(w, r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -289,6 +365,9 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listChecks(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authorizeItem(w, r, r.PathValue("id"), "", false); !ok {
+		return
+	}
 	checks, err := s.svc.ListChecks(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.fail(w, r, err)
@@ -298,6 +377,9 @@ func (s *Server) listChecks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) upsertCheck(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authorizeItem(w, r, r.PathValue("id"), "", true); !ok {
+		return
+	}
 	var in domain.UpsertCheckInput
 	if err := readJSON(w, r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -312,6 +394,9 @@ func (s *Server) upsertCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listVotes(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authorizeItem(w, r, r.PathValue("id"), "", false); !ok {
+		return
+	}
 	votes, err := s.svc.ListVotes(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.fail(w, r, err)
@@ -344,7 +429,7 @@ func (s *Server) onCallStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) syncOnCall(w http.ResponseWriter, r *http.Request) {
-	res, err := s.svc.SyncOnCallAssignments(r.Context(), principal(r))
+	res, err := s.svc.SyncOnCallAssignmentsFor(r.Context(), principal(r), principal(r), s.isAdmin(r))
 	if err != nil {
 		if errors.Is(err, service.ErrOnCallNotConfigured) {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -359,7 +444,7 @@ func (s *Server) syncOnCall(w http.ResponseWriter, r *http.Request) {
 // --- inbox ---
 
 func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
-	inbox, err := s.svc.Inbox(r.Context(), principal(r))
+	inbox, err := s.svc.InboxFor(r.Context(), principal(r), s.isAdmin(r))
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -377,16 +462,8 @@ func principal(r *http.Request) string {
 }
 
 func (s *Server) ensureKind(w http.ResponseWriter, r *http.Request, kind domain.Kind) bool {
-	item, err := s.svc.GetWorkItem(r.Context(), r.PathValue("id"))
-	if err != nil {
-		s.fail(w, r, err)
-		return false
-	}
-	if item.Kind != kind {
-		writeError(w, http.StatusNotFound, "not_found", "work item not found")
-		return false
-	}
-	return true
+	_, ok := s.authorizeItem(w, r, r.PathValue("id"), kind, true)
+	return ok
 }
 
 // checkKind infers the expected kind from the request path.
@@ -395,16 +472,70 @@ func (s *Server) checkKind(w http.ResponseWriter, r *http.Request, id, requestPa
 	if strings.HasPrefix(requestPath, "/api/v1/reviews/") || strings.HasPrefix(requestPath, "/reviews/") {
 		kind = kindReview
 	}
-	item, err := s.svc.GetWorkItem(r.Context(), id)
+	_, ok := s.authorizeItem(w, r, id, kind, false)
+	return ok
+}
+
+func (s *Server) isAdmin(r *http.Request) bool {
+	p := auth.From(r.Context())
+	if p.Admin {
+		return true
+	}
+	id := strings.ToLower(strings.TrimSpace(p.ID))
+	if id == "" {
+		return false
+	}
+	for _, admin := range s.cfg.AdminPrincipals {
+		if strings.ToLower(strings.TrimSpace(admin)) == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) authorizeProject(r *http.Request, project domain.Project, write bool) error {
+	if s.isAdmin(r) {
+		return nil
+	}
+	return s.svc.AuthorizeProject(r.Context(), project, principal(r), write)
+}
+
+func (s *Server) authorizeProjectOwner(r *http.Request, project domain.Project) error {
+	if s.isAdmin(r) {
+		return nil
+	}
+	role, ok, err := s.svc.ProjectRole(r.Context(), project, principal(r))
+	if err != nil {
+		return err
+	}
+	if !ok || role != domain.RoleOwner {
+		return service.ErrForbidden
+	}
+	return nil
+}
+
+// authorizeItem loads a work item, optionally enforces its kind, and verifies
+// that the caller may read (or, when write is true, mutate) its project.
+func (s *Server) authorizeItem(w http.ResponseWriter, r *http.Request, idOrRef string, requireKind domain.Kind, write bool) (domain.WorkItem, bool) {
+	item, err := s.svc.GetWorkItem(r.Context(), idOrRef)
 	if err != nil {
 		s.fail(w, r, err)
-		return false
+		return domain.WorkItem{}, false
 	}
-	if item.Kind != kind {
+	project, err := s.svc.GetProject(r.Context(), item.ProjectKey)
+	if err != nil {
+		s.fail(w, r, err)
+		return domain.WorkItem{}, false
+	}
+	if err := s.authorizeProject(r, project, write); err != nil {
+		s.fail(w, r, err)
+		return domain.WorkItem{}, false
+	}
+	if requireKind != "" && item.Kind != requireKind {
 		writeError(w, http.StatusNotFound, "not_found", "work item not found")
-		return false
+		return domain.WorkItem{}, false
 	}
-	return true
+	return item, true
 }
 
 func parseStates(r *http.Request) ([]domain.State, error) {

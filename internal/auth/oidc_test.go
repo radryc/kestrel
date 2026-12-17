@@ -114,10 +114,20 @@ func TestOIDCLoginCallbackAndSession(t *testing.T) {
 	if !strings.HasPrefix(loc.Path, "/authorize") {
 		t.Fatalf("authorize path = %q", loc.Path)
 	}
+	var stateCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == oidcStateCookie {
+			stateCookie = c
+		}
+	}
+	if stateCookie == nil || stateCookie.Value != state {
+		t.Fatalf("state binding cookie = %+v", stateCookie)
+	}
 
 	// Callback exchanges the code and establishes a session.
 	rec = httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/auth/callback?code=good&state="+url.QueryEscape(state), nil)
+	req.AddCookie(stateCookie)
 	a.Callback(rec, req)
 	if rec.Code != http.StatusFound {
 		t.Fatalf("callback status = %d: %s", rec.Code, rec.Body)
