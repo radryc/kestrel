@@ -20,9 +20,13 @@ type Config struct {
 	// APIToken authenticates machine clients (for example Doctor Sentinel)
 	// even when browser auth uses OIDC. It is accepted as a bearer token in
 	// every auth mode and never replaces the interactive login flow.
-	APIToken  string
-	PublicURL string
-	LogLevel  string
+	APIToken string
+	// AdminPrincipals lists browser/dev principals allowed to bypass object
+	// authorization (for example trusted operators or automation). Static
+	// API tokens are always treated as machine/admin callers.
+	AdminPrincipals []string
+	PublicURL       string
+	LogLevel        string
 
 	// On-call auto-assignment (optional). OnCallURL points at an FCB/Doctor
 	// status endpoint; issues labelled OnCallLabel are assigned to the current
@@ -56,6 +60,7 @@ func Load() (Config, error) {
 		AuthMode:           strings.ToLower(env("KESTREL_AUTH_MODE", "dev")),
 		Token:              os.Getenv("KESTREL_TOKEN"),
 		APIToken:           strings.TrimSpace(os.Getenv("KESTREL_API_TOKEN")),
+		AdminPrincipals:    splitCSV(env("KESTREL_ADMIN_PRINCIPALS", "api")),
 		PublicURL:          publicURL,
 		LogLevel:           strings.ToLower(env("KESTREL_LOG_LEVEL", "info")),
 		OnCallURL:          strings.TrimSpace(os.Getenv("KESTREL_ONCALL_URL")),

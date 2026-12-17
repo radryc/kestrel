@@ -257,18 +257,17 @@ func TestReviewUpdateValidation(t *testing.T) {
 	project, _ := svc.CreateProject(ctx, "alice", domain.CreateProjectInput{Key: "kes", Name: "Kestrel"})
 	review, _ := svc.CreateReview(ctx, "alice", project.Key, domain.CreateWorkItemInput{Title: "Review", ReviewKind: "deploy"})
 
-	state := domain.StateMerged
 	priority := domain.PriorityHigh
-	updated, err := svc.UpdateReview(ctx, "bob", review.Ref, domain.UpdateWorkItemInput{State: &state, Priority: &priority})
+	updated, err := svc.UpdateReview(ctx, "bob", review.Ref, domain.UpdateWorkItemInput{Priority: &priority})
 	if err != nil {
 		t.Fatalf("update review: %v", err)
 	}
-	if updated.State != domain.StateMerged || updated.Priority != domain.PriorityHigh {
+	if updated.Priority != domain.PriorityHigh {
 		t.Fatalf("updated = %+v", updated)
 	}
-	bad := domain.StateClosed
-	if _, err := svc.UpdateReview(ctx, "bob", review.Ref, domain.UpdateWorkItemInput{State: &bad}); !errors.Is(err, ErrValidation) {
-		t.Fatalf("bad review state = %v", err)
+	state := domain.StateApproved
+	if _, err := svc.UpdateReview(ctx, "bob", review.Ref, domain.UpdateWorkItemInput{State: &state}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("review state patch = %v, want validation", err)
 	}
 	if _, err := svc.UpdateIssue(ctx, "bob", review.Ref, domain.UpdateWorkItemInput{}); !errors.Is(err, ErrValidation) {
 		t.Fatalf("issue update on review = %v", err)

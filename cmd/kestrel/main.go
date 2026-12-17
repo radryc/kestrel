@@ -19,6 +19,7 @@ import (
 	"github.com/radryc/kestrel/internal/oncall"
 	"github.com/radryc/kestrel/internal/service"
 	"github.com/radryc/kestrel/internal/store/sqlite"
+	"github.com/radryc/kestrel/internal/tlsconfig"
 	"github.com/radryc/kestrel/internal/web"
 )
 
@@ -66,11 +67,24 @@ func run() error {
 	}
 	defer led.Close()
 
+	tlsEnv, err := tlsconfig.Load()
+	if err != nil {
+		return err
+	}
+	httpClient, err := tlsEnv.HTTPClient(10 * time.Second)
+	if err != nil {
+		return err
+	}
+	serverTLS, err := tlsEnv.ServerTLSHTTP()
+	if err != nil {
+		return err
+	}
+
 	svc := service.New(st, led, cfg.LedgerRequired, logger)
 	syncCtx, cancelSync := context.WithCancel(context.Background())
 	defer cancelSync()
 	if cfg.OnCallURL != "" {
-		provider, err := oncall.New(cfg.OnCallURL, cfg.OnCallToken, nil)
+		provider, err := oncall.New(cfg.OnCallURL, cfg.OnCallToken, httpClient)
 		if err != nil {
 			return err
 		}
@@ -91,6 +105,7 @@ func run() error {
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           handler,
+		TLSConfig:         serverTLS,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -99,6 +114,13 @@ func run() error {
 
 	errCh := make(chan error, 1)
 	go func() {
+		if serverTLS != nil {
+			logger.Info("https listening", "addr", cfg.Listen, "pqc", tlsEnv.PQC)
+			if err := srv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- err
+			}
+			return
+		}
 		logger.Info("http listening", "addr", cfg.Listen)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err

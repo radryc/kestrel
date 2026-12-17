@@ -25,6 +25,9 @@ var ErrValidation = errors.New("validation")
 // ErrConflict marks an operation that is illegal in the current state.
 var ErrConflict = errors.New("conflict")
 
+// ErrForbidden marks an authorization failure on a project or work item.
+var ErrForbidden = errors.New("forbidden")
+
 // ErrOnCallNotConfigured is returned when an on-call provider is not wired.
 var ErrOnCallNotConfigured = errors.New("on-call provider is not configured")
 
@@ -92,6 +95,16 @@ type OnCallSyncResult struct {
 // SyncOnCallAssignments reassigns active issues labelled for on-call duty to
 // the current on-caller. Closed/won't-fix/duplicate issues are left alone.
 func (s *Service) SyncOnCallAssignments(ctx context.Context, actor string) (OnCallSyncResult, error) {
+	return s.syncOnCallAssignments(ctx, actor, "", true)
+}
+
+// SyncOnCallAssignmentsFor reconciles only projects that the given principal
+// may modify (or all projects for an admin principal).
+func (s *Service) SyncOnCallAssignmentsFor(ctx context.Context, actor, principal string, admin bool) (OnCallSyncResult, error) {
+	return s.syncOnCallAssignments(ctx, actor, principal, admin)
+}
+
+func (s *Service) syncOnCallAssignments(ctx context.Context, actor, principal string, admin bool) (OnCallSyncResult, error) {
 	if s.oncall == nil {
 		return OnCallSyncResult{}, ErrOnCallNotConfigured
 	}
@@ -120,6 +133,23 @@ func (s *Service) SyncOnCallAssignments(ctx context.Context, actor string) (OnCa
 		if !s.isOnCallIssue(item.Labels) {
 			continue
 		}
+		project, ok := projects[item.ProjectKey]
+		if !ok {
+			project, err = s.store.GetProject(ctx, item.ProjectKey)
+			if err != nil {
+				return result, err
+			}
+			projects[item.ProjectKey] = project
+		}
+		if !admin {
+			role, ok, err := s.ProjectRole(ctx, project, principal)
+			if err != nil {
+				return result, err
+			}
+			if !ok || !role.CanWrite() {
+				continue
+			}
+		}
 		result.Considered++
 		if item.Assignee == assignee {
 			continue
@@ -134,14 +164,6 @@ func (s *Service) SyncOnCallAssignments(ctx context.Context, actor string) (OnCa
 			"assignee": assignee, "previous": previous, "source": info.Source,
 		})); err != nil {
 			return result, err
-		}
-		project, ok := projects[item.ProjectKey]
-		if !ok {
-			project, err = s.store.GetProject(ctx, item.ProjectKey)
-			if err != nil {
-				return result, err
-			}
-			projects[item.ProjectKey] = project
 		}
 		if err := s.mirror(ctx, project, item); err != nil {
 			return result, err
@@ -217,8 +239,163 @@ func (s *Service) ListProjects(ctx context.Context) ([]domain.Project, error) {
 	return s.store.ListProjects(ctx)
 }
 
+// ListProjectsFor returns only projects visible to the principal.
+func (s *Service) ListProjectsFor(ctx context.Context, principal string, admin bool) ([]domain.Project, error) {
+	return s.store.ListProjectsFor(ctx, principal, admin)
+}
+
 func (s *Service) GetProject(ctx context.Context, key string) (domain.Project, error) {
 	return s.store.GetProject(ctx, strings.ToLower(strings.TrimSpace(key)))
+}
+
+// ProjectRole resolves a principal's effective role on a project. Project
+// creators are always owners.
+func (s *Service) ProjectRole(ctx context.Context, project domain.Project, principal string) (domain.ProjectRole, bool, error) {
+	principal = strings.TrimSpace(principal)
+	if principal == "" {
+		return "", false, nil
+	}
+	if principal == strings.TrimSpace(project.CreatedBy) {
+		return domain.RoleOwner, true, nil
+	}
+	m, err := s.store.GetProjectMember(ctx, project.ID, principal)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if !m.Role.Valid() {
+		return "", false, nil
+	}
+	return m.Role, true, nil
+}
+
+// AuthorizeProject enforces owner/member access. Write operations require an
+// owner or maintainer; viewers are read-only.
+func (s *Service) AuthorizeProject(ctx context.Context, project domain.Project, principal string, write bool) error {
+	role, ok, err := s.ProjectRole(ctx, project, principal)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrForbidden
+	}
+	if write && !role.CanWrite() {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// --- project members ---
+
+func (s *Service) ListProjectMembers(ctx context.Context, projectKey, actor string, admin bool) ([]domain.ProjectMember, error) {
+	project, err := s.GetProject(ctx, projectKey)
+	if err != nil {
+		return nil, err
+	}
+	if !admin {
+		if err := s.AuthorizeProject(ctx, project, actor, false); err != nil {
+			return nil, err
+		}
+	}
+	members, err := s.store.ListProjectMembers(ctx, project.ID)
+	if err != nil {
+		return nil, err
+	}
+	if project.CreatedBy != "" {
+		found := false
+		for _, m := range members {
+			if m.Principal == project.CreatedBy {
+				found = true
+				break
+			}
+		}
+		if !found {
+			members = append([]domain.ProjectMember{{
+				ProjectID: project.ID,
+				Principal: project.CreatedBy,
+				Role:      domain.RoleOwner,
+				CreatedAt: project.CreatedAt,
+			}}, members...)
+		}
+	}
+	return members, nil
+}
+
+func (s *Service) AddProjectMember(ctx context.Context, projectKey, actor, principal string, role domain.ProjectRole, admin bool) (domain.ProjectMember, error) {
+	project, err := s.GetProject(ctx, projectKey)
+	if err != nil {
+		return domain.ProjectMember{}, err
+	}
+	if !admin {
+		callerRole, ok, err := s.ProjectRole(ctx, project, actor)
+		if err != nil {
+			return domain.ProjectMember{}, err
+		}
+		if !ok || callerRole != domain.RoleOwner {
+			return domain.ProjectMember{}, ErrForbidden
+		}
+	}
+	principal = strings.TrimSpace(principal)
+	if principal == "" {
+		return domain.ProjectMember{}, invalid("principal is required")
+	}
+	if role == "" {
+		role = domain.RoleViewer
+	}
+	role = domain.ProjectRole(strings.ToLower(strings.TrimSpace(string(role))))
+	if !role.Valid() {
+		return domain.ProjectMember{}, invalid("role must be one of owner, maintainer, viewer")
+	}
+	if principal == project.CreatedBy {
+		if role != domain.RoleOwner {
+			return domain.ProjectMember{}, invalid("project creator is always an owner")
+		}
+		return domain.ProjectMember{
+			ProjectID: project.ID, Principal: principal, Role: domain.RoleOwner, CreatedAt: project.CreatedAt,
+		}, nil
+	}
+	m := domain.ProjectMember{
+		ProjectID: project.ID,
+		Principal: principal,
+		Role:      role,
+		CreatedAt: s.now().UTC(),
+	}
+	if err := s.store.AddProjectMember(ctx, m); err != nil {
+		return domain.ProjectMember{}, err
+	}
+	return m, nil
+}
+
+func (s *Service) RemoveProjectMember(ctx context.Context, projectKey, actor, principal string, admin bool) error {
+	project, err := s.GetProject(ctx, projectKey)
+	if err != nil {
+		return err
+	}
+	if !admin {
+		callerRole, ok, err := s.ProjectRole(ctx, project, actor)
+		if err != nil {
+			return err
+		}
+		if !ok || callerRole != domain.RoleOwner {
+			return ErrForbidden
+		}
+	}
+	principal = strings.TrimSpace(principal)
+	if principal == "" {
+		return invalid("principal is required")
+	}
+	if principal == project.CreatedBy {
+		return fmt.Errorf("%w: project creator cannot be removed", ErrConflict)
+	}
+	if err := s.store.RemoveProjectMember(ctx, project.ID, principal); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return store.ErrNotFound
+		}
+		return err
+	}
+	return nil
 }
 
 // --- work items ---
@@ -410,13 +587,12 @@ func (s *Service) update(ctx context.Context, principal, idOrRef string, in doma
 		changed["body"] = true
 	}
 	if in.State != nil {
+		if kind == domain.KindReview {
+			return domain.WorkItem{}, invalid("review state must be changed through the decision endpoint")
+		}
 		state := *in.State
-		if kind == domain.KindIssue {
-			if !state.ValidIssue() {
-				return domain.WorkItem{}, invalid("issue state must be one of open, in_progress, in_review, blocked, closed, wont_fix, duplicate")
-			}
-		} else if !state.ValidReview() {
-			return domain.WorkItem{}, invalid("review state is not valid")
+		if !state.ValidIssue() {
+			return domain.WorkItem{}, invalid("issue state must be one of open, in_progress, in_review, blocked, closed, wont_fix, duplicate")
 		}
 		item.State = state
 		changed["state"] = string(state)
@@ -710,8 +886,16 @@ func (s *Service) Inbox(ctx context.Context, principal string) (domain.Inbox, er
 	return s.store.Inbox(ctx, principal)
 }
 
+func (s *Service) InboxFor(ctx context.Context, principal string, admin bool) (domain.Inbox, error) {
+	return s.store.InboxFor(ctx, principal, admin)
+}
+
 func (s *Service) RecentEvents(ctx context.Context, limit int) ([]domain.Event, error) {
 	return s.store.RecentEvents(ctx, limit)
+}
+
+func (s *Service) RecentEventsFor(ctx context.Context, principal string, admin bool, limit int) ([]domain.Event, error) {
+	return s.store.RecentEventsFor(ctx, principal, admin, limit)
 }
 
 // --- internals ---

@@ -10,6 +10,20 @@ CREATE TABLE IF NOT EXISTS projects (
     updated_at  TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS project_members (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    principal  TEXT NOT NULL,
+    role       TEXT NOT NULL CHECK (role IN ('owner', 'maintainer', 'viewer')),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, principal)
+);
+CREATE INDEX IF NOT EXISTS project_members_principal
+    ON project_members (principal, project_id);
+
+-- Backfill owner memberships for projects created before membership existed.
+INSERT OR IGNORE INTO project_members (project_id, principal, role, created_at)
+SELECT id, created_by, 'owner', created_at FROM projects WHERE created_by <> '';
+
 CREATE TABLE IF NOT EXISTS sequences (
     project_id TEXT NOT NULL,
     kind       TEXT NOT NULL,

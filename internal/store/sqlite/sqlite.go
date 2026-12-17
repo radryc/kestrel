@@ -104,15 +104,31 @@ func (s *Store) Close() error { return s.db.Close() }
 // --- projects ---
 
 func (s *Store) CreateProject(ctx context.Context, p domain.Project) error {
-	_, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("sqlite: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO projects (id, key, name, description, created_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.Key, p.Name, p.Description, p.CreatedBy, tstr(p.CreatedAt), tstr(p.UpdatedAt))
-	if err != nil {
+		p.ID, p.Key, p.Name, p.Description, p.CreatedBy, tstr(p.CreatedAt), tstr(p.UpdatedAt)); err != nil {
 		if isConstraint(err) {
 			return store.ErrConflict
 		}
 		return fmt.Errorf("sqlite: create project: %w", err)
+	}
+	if p.CreatedBy != "" {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO project_members (project_id, principal, role, created_at)
+			VALUES (?, ?, ?, ?)`,
+			p.ID, p.CreatedBy, string(domain.RoleOwner), tstr(p.CreatedAt)); err != nil {
+			return fmt.Errorf("sqlite: create project owner: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("sqlite: commit: %w", err)
 	}
 	return nil
 }
@@ -135,9 +151,24 @@ func (s *Store) GetProject(ctx context.Context, key string) (domain.Project, err
 }
 
 func (s *Store) ListProjects(ctx context.Context) ([]domain.Project, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, key, name, description, created_by, created_at, updated_at
+	return s.listProjects(ctx, `SELECT id, key, name, description, created_by, created_at, updated_at
 		FROM projects ORDER BY key`)
+}
+
+func (s *Store) ListProjectsFor(ctx context.Context, principal string, admin bool) ([]domain.Project, error) {
+	if admin {
+		return s.ListProjects(ctx)
+	}
+	return s.listProjects(ctx, `
+		SELECT DISTINCT p.id, p.key, p.name, p.description, p.created_by, p.created_at, p.updated_at
+		FROM projects p
+		LEFT JOIN project_members m ON m.project_id = p.id AND m.principal = ?
+		WHERE p.created_by = ? OR m.principal IS NOT NULL
+		ORDER BY p.key`, principal, principal)
+}
+
+func (s *Store) listProjects(ctx context.Context, query string, args ...any) ([]domain.Project, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: list projects: %w", err)
 	}
@@ -154,6 +185,81 @@ func (s *Store) ListProjects(ctx context.Context) ([]domain.Project, error) {
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// --- project members ---
+
+func (s *Store) GetProjectMember(ctx context.Context, projectID, principal string) (domain.ProjectMember, error) {
+	var m domain.ProjectMember
+	var role, created string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT project_id, principal, role, created_at
+		FROM project_members WHERE project_id = ? AND principal = ?`, projectID, principal).
+		Scan(&m.ProjectID, &m.Principal, &role, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.ProjectMember{}, store.ErrNotFound
+	}
+	if err != nil {
+		return domain.ProjectMember{}, fmt.Errorf("sqlite: get project member: %w", err)
+	}
+	m.Role = domain.ProjectRole(role)
+	m.CreatedAt = tparse(created)
+	return m, nil
+}
+
+func (s *Store) ListProjectMembers(ctx context.Context, projectID string) ([]domain.ProjectMember, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT project_id, principal, role, created_at
+		FROM project_members WHERE project_id = ?
+		ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'maintainer' THEN 1 ELSE 2 END, principal`, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: list project members: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]domain.ProjectMember, 0)
+	for rows.Next() {
+		var m domain.ProjectMember
+		var role, created string
+		if err := rows.Scan(&m.ProjectID, &m.Principal, &role, &created); err != nil {
+			return nil, fmt.Errorf("sqlite: scan project member: %w", err)
+		}
+		m.Role = domain.ProjectRole(role)
+		m.CreatedAt = tparse(created)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AddProjectMember(ctx context.Context, m domain.ProjectMember) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO project_members (project_id, principal, role, created_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(project_id, principal) DO UPDATE SET role = excluded.role`,
+		m.ProjectID, m.Principal, string(m.Role), tstr(m.CreatedAt))
+	if err != nil {
+		if isFK(err) {
+			return store.ErrNotFound
+		}
+		if isConstraint(err) {
+			return store.ErrConflict
+		}
+		return fmt.Errorf("sqlite: add project member: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) RemoveProjectMember(ctx context.Context, projectID, principal string) error {
+	res, err := s.db.ExecContext(ctx, `
+		DELETE FROM project_members WHERE project_id = ? AND principal = ?`, projectID, principal)
+	if err != nil {
+		return fmt.Errorf("sqlite: remove project member: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
 }
 
 // --- work items ---
@@ -280,6 +386,11 @@ func (s *Store) ListWorkItems(ctx context.Context, f store.WorkItemFilter) ([]do
 	if f.Assignee != "" {
 		where = append(where, "w.assignee = ?")
 		args = append(args, f.Assignee)
+	}
+	if f.VisibleTo != "" {
+		where = append(where, `(p.created_by = ? OR EXISTS (
+			SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.principal = ?))`)
+		args = append(args, f.VisibleTo, f.VisibleTo)
 	}
 
 	query := workItemSelect
@@ -463,6 +574,27 @@ func (s *Store) RecentEvents(ctx context.Context, limit int) ([]domain.Event, er
 	return scanEvents(rows)
 }
 
+func (s *Store) RecentEventsFor(ctx context.Context, principal string, admin bool, limit int) ([]domain.Event, error) {
+	if admin {
+		return s.RecentEvents(ctx, limit)
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT e.id, e.work_item_id, e.type, e.actor, e.payload, e.created_at
+		FROM events e
+		JOIN work_items w ON w.id = e.work_item_id
+		JOIN projects p ON p.id = w.project_id
+		WHERE p.created_by = ? OR EXISTS (
+			SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.principal = ?)
+		ORDER BY e.created_at DESC LIMIT ?`, principal, principal, limit)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: recent events for principal: %w", err)
+	}
+	return scanEvents(rows)
+}
+
 func scanEvents(rows *sql.Rows) ([]domain.Event, error) {
 	defer rows.Close()
 	out := make([]domain.Event, 0)
@@ -566,6 +698,10 @@ func (s *Store) ListChecks(ctx context.Context, reviewID string) ([]domain.Check
 // --- inbox ---
 
 func (s *Store) Inbox(ctx context.Context, principal string) (domain.Inbox, error) {
+	return s.InboxFor(ctx, principal, false)
+}
+
+func (s *Store) InboxFor(ctx context.Context, principal string, admin bool) (domain.Inbox, error) {
 	inbox := domain.Inbox{
 		Principal:      principal,
 		Assigned:       []domain.WorkItem{},
@@ -574,20 +710,26 @@ func (s *Store) Inbox(ctx context.Context, principal string) (domain.Inbox, erro
 		RecentActivity: []domain.Event{},
 	}
 
-	assigned, err := s.ListWorkItems(ctx, store.WorkItemFilter{
+	assignedFilter := store.WorkItemFilter{
 		Kind: domain.KindIssue, States: domain.ActiveIssueStates(),
 		Assignee: principal, Limit: 50,
-	})
-	if err != nil {
-		return domain.Inbox{}, err
 	}
-	queue, err := s.ListWorkItems(ctx, store.WorkItemFilter{
+	queueFilter := store.WorkItemFilter{
 		Kind: domain.KindReview, States: []domain.State{domain.StateOpen}, Limit: 50,
-	})
+	}
+	if !admin {
+		assignedFilter.VisibleTo = principal
+		queueFilter.VisibleTo = principal
+	}
+	assigned, err := s.ListWorkItems(ctx, assignedFilter)
 	if err != nil {
 		return domain.Inbox{}, err
 	}
-	recent, err := s.RecentEvents(ctx, 20)
+	queue, err := s.ListWorkItems(ctx, queueFilter)
+	if err != nil {
+		return domain.Inbox{}, err
+	}
+	recent, err := s.RecentEventsFor(ctx, principal, admin, 20)
 	if err != nil {
 		return domain.Inbox{}, err
 	}
@@ -596,12 +738,26 @@ func (s *Store) Inbox(ctx context.Context, principal string) (domain.Inbox, erro
 	inbox.ReviewQueue = queue
 	inbox.RecentActivity = recent
 
-	rows, err := s.db.QueryContext(ctx, `
+	failingQuery := `
 		SELECT DISTINCT w.id
 		FROM work_items w
 		JOIN review_checks c ON c.review_id = w.id
 		WHERE c.status = 'failing' AND w.state = 'open'
-		ORDER BY w.updated_at DESC LIMIT 20`)
+		ORDER BY w.updated_at DESC LIMIT 20`
+	var failingArgs []any
+	if !admin {
+		failingQuery = `
+		SELECT DISTINCT w.id
+		FROM work_items w
+		JOIN review_checks c ON c.review_id = w.id
+		JOIN projects p ON p.id = w.project_id
+		WHERE c.status = 'failing' AND w.state = 'open'
+		  AND (p.created_by = ? OR EXISTS (
+		      SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.principal = ?))
+		ORDER BY w.updated_at DESC LIMIT 20`
+		failingArgs = []any{principal, principal}
+	}
+	rows, err := s.db.QueryContext(ctx, failingQuery, failingArgs...)
 	if err != nil {
 		return domain.Inbox{}, fmt.Errorf("sqlite: inbox failing checks: %w", err)
 	}

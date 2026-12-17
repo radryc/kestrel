@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -19,7 +20,11 @@ import (
 	"github.com/radryc/kestrel/internal/config"
 )
 
-const sessionCookie = "kestrel_session"
+const (
+	sessionCookie   = "kestrel_session"
+	oidcStateCookie = "kestrel_oidc_state"
+	loginStateTTL   = 10 * time.Minute
+)
 
 type oidcAuth struct {
 	oauth      *oauth2.Config
@@ -27,6 +32,7 @@ type oidcAuth struct {
 	sessions   *sessionStore
 	states     *stateStore
 	allowed    map[string]struct{}
+	admins     map[string]struct{}
 	log        *slog.Logger
 	cookieName string
 	secure     bool
@@ -81,6 +87,7 @@ func newOIDC(ctx context.Context, cfg config.Config, log *slog.Logger) (*oidcAut
 		sessions:   newSessionStore(),
 		states:     newStateStore(),
 		allowed:    allowed,
+		admins:     adminSet(cfg.AdminPrincipals),
 		log:        log,
 		cookieName: sessionCookie,
 		secure:     cfg.CookieSecure,
@@ -102,13 +109,13 @@ func (a *oidcAuth) Middleware(next http.Handler) http.Handler {
 				unauthorized(w, "invalid or expired bearer token")
 				return
 			}
-			next.ServeHTTP(w, withPrincipal(r, principal))
+			next.ServeHTTP(w, withPrincipal(r, principal, isAdmin(a.admins, principal)))
 			return
 		}
 
 		if cookie, err := r.Cookie(a.cookieName); err == nil {
 			if principal, ok := a.sessions.get(cookie.Value); ok {
-				next.ServeHTTP(w, withPrincipal(r, principal))
+				next.ServeHTTP(w, withPrincipal(r, principal, isAdmin(a.admins, principal)))
 				return
 			}
 		}
@@ -129,20 +136,42 @@ func (a *oidcAuth) Login(w http.ResponseWriter, r *http.Request) {
 	a.states.put(state, loginState{
 		Nonce:    nonce,
 		ReturnTo: sanitizeReturnTo(r.URL.Query().Get("return_to")),
-		Expires:  time.Now().Add(10 * time.Minute),
+		Expires:  time.Now().Add(loginStateTTL),
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     oidcStateCookie,
+		Value:    state,
+		Path:     "/auth",
+		HttpOnly: true,
+		Secure:   a.secureCookie(r),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(loginStateTTL.Seconds()),
 	})
 	http.Redirect(w, r, a.oauth.AuthCodeURL(state, oidc.Nonce(nonce)), http.StatusFound)
 }
 
 func (a *oidcAuth) Callback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	binding, bindingCookie := "", ""
+	if cookie, err := r.Cookie(oidcStateCookie); err == nil {
+		binding = cookie.Value
+		bindingCookie = cookie.Name
+		a.clearStateCookie(w, r)
+	}
+
 	if msg := strings.TrimSpace(q.Get("error")); msg != "" {
 		a.log.Warn("oidc callback error", "error", msg, "description", q.Get("error_description"))
 		http.Error(w, "sign-in failed: "+msg, http.StatusBadRequest)
 		return
 	}
 
-	state, ok := a.states.take(q.Get("state"))
+	stateParam := strings.TrimSpace(q.Get("state"))
+	if stateParam == "" || bindingCookie == "" || binding == "" ||
+		subtle.ConstantTimeCompare([]byte(binding), []byte(stateParam)) != 1 {
+		http.Error(w, "sign-in failed: missing or invalid state binding", http.StatusBadRequest)
+		return
+	}
+	state, ok := a.states.take(stateParam)
 	if !ok {
 		http.Error(w, "sign-in failed: invalid or expired state", http.StatusBadRequest)
 		return
@@ -268,16 +297,66 @@ func principalFromClaims(claims oidcClaims) string {
 	}
 }
 
-func withPrincipal(r *http.Request, id string) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), ctxKey{}, Principal{ID: id}))
+func withPrincipal(r *http.Request, id string, admin bool) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), ctxKey{}, Principal{ID: id, Admin: admin}))
+}
+
+func (a *oidcAuth) secureCookie(r *http.Request) bool {
+	if a.secure || r.TLS != nil || r.URL.Scheme == "https" {
+		return true
+	}
+	proto := r.Header.Get("X-Forwarded-Proto")
+	if i := strings.IndexByte(proto, ','); i >= 0 {
+		proto = proto[:i]
+	}
+	return strings.EqualFold(strings.TrimSpace(proto), "https")
+}
+
+func (a *oidcAuth) clearStateCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     oidcStateCookie,
+		Value:    "",
+		Path:     "/auth",
+		HttpOnly: true,
+		Secure:   a.secureCookie(r),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
 }
 
 func sanitizeReturnTo(raw string) string {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return "/"
+		}
+	}
 	raw = strings.TrimSpace(raw)
-	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
+	if raw == "" {
 		return "/"
 	}
-	return raw
+	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.Contains(raw, "\\") {
+		return "/"
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || u.Opaque != "" {
+		return "/"
+	}
+	if u.Path == "" || !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") ||
+		strings.Contains(u.Path, "\\") {
+		return "/"
+	}
+	for i := 0; i < len(u.Path); i++ {
+		if u.Path[i] < 0x20 || u.Path[i] == 0x7f {
+			return "/"
+		}
+	}
+	if u.RawPath != "" {
+		lower := strings.ToLower(u.RawPath)
+		if strings.Contains(lower, "%5c") || strings.Contains(lower, "%2f") || strings.HasPrefix(lower, "//") {
+			return "/"
+		}
+	}
+	return u.String()
 }
 
 func contains(values []string, want string) bool {

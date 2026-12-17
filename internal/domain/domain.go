@@ -195,6 +195,43 @@ type Project struct {
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
+// ProjectRole is a caller's role within a project. The creator of a project is
+// always its owner, even if no explicit membership row exists.
+type ProjectRole string
+
+const (
+	RoleOwner      ProjectRole = "owner"
+	RoleMaintainer ProjectRole = "maintainer"
+	RoleViewer     ProjectRole = "viewer"
+)
+
+func (r ProjectRole) Valid() bool {
+	switch r {
+	case RoleOwner, RoleMaintainer, RoleViewer:
+		return true
+	}
+	return false
+}
+
+// CanWrite reports whether the role may mutate project work items and related
+// records. Viewers are read-only.
+func (r ProjectRole) CanWrite() bool {
+	return r == RoleOwner || r == RoleMaintainer
+}
+
+// ProjectMember is an explicit grant of access to a project.
+type ProjectMember struct {
+	ProjectID string      `json:"projectId"`
+	Principal string      `json:"principal"`
+	Role      ProjectRole `json:"role"`
+	CreatedAt time.Time   `json:"createdAt"`
+}
+
+type AddProjectMemberInput struct {
+	Principal string      `json:"principal"`
+	Role      ProjectRole `json:"role"`
+}
+
 // WorkItem is an issue or a review. Review-only fields are empty for issues.
 type WorkItem struct {
 	ID         string     `json:"id"`
